@@ -1,0 +1,165 @@
+import ApiError from "../../utils/ApiError.js";
+import Product from "../product/product.model.js";
+import { evaluateCoupon } from "../coupon/coupon.service.js";
+import Cart from "./cart.model.js";
+
+const DELIVERY_FEE = 40;
+const FREE_DELIVERY_AT = 500;
+
+const getOrCreateCart = async (userId) => {
+  const cart = await Cart.findOne({ userId });
+  if (cart) return cart;
+  return Cart.create({ userId, items: [] });
+};
+
+const variantOf = (product, variantId) => {
+  if (!variantId) return null;
+  return product.variants?.find((v) => v._id === variantId) ?? null;
+};
+
+const buildLine = (product, item) => {
+  const variant = variantOf(product, item.variantId);
+  const unitPrice = variant?.salePrice ?? product.salePrice;
+  const mrp = variant?.mrp ?? product.mrp;
+  const stock = variant?.stock ?? product.stock;
+  return {
+    id: item._id,
+    productId: product._id,
+    variantId: item.variantId,
+    name: product.name,
+    brand: product.brand,
+    variantLabel: variant?.name ?? null,
+    thumbnail: product.thumbnail ?? product.images?.[0] ?? null,
+    unitPrice,
+    mrp,
+    qty: item.qty,
+    lineTotal: unitPrice * item.qty,
+    stock,
+  };
+};
+
+const buildSummary = async (lines, appliedCouponCode, userId) => {
+  const subtotal = lines.reduce((s, l) => s + l.lineTotal, 0);
+  const delivery = subtotal >= FREE_DELIVERY_AT || subtotal === 0 ? 0 : DELIVERY_FEE;
+
+  let discount = 0;
+  let coupon = null;
+  if (appliedCouponCode) {
+    try {
+      const result = await evaluateCoupon({
+        code: appliedCouponCode,
+        userId,
+        subtotal,
+        productIds: lines.map((l) => l.productId),
+      });
+      discount = result.discount;
+      coupon = appliedCouponCode;
+    } catch {
+      // silently drop now-invalid coupon
+    }
+  }
+
+  return {
+    subtotal,
+    delivery,
+    discount,
+    appliedCouponCode: coupon,
+    total: Math.max(0, subtotal + delivery - discount),
+    currency: "INR",
+    estimatedDelivery: "Tomorrow by 8 PM",
+  };
+};
+
+const hydrate = async (cart) => {
+  const ids = cart.items.map((i) => i.productId);
+  const products = ids.length
+    ? await Product.find({ _id: { $in: ids } }).lean()
+    : [];
+  const byId = Object.fromEntries(products.map((p) => [p._id, p]));
+  const lines = cart.items.map((i) => byId[i.productId] ? buildLine(byId[i.productId], i) : null).filter(Boolean);
+  const summary = await buildSummary(lines, cart.appliedCouponCode, cart.userId);
+  return { cartId: cart._id, items: lines, summary };
+};
+
+export const getCart = async (userId) => hydrate(await getOrCreateCart(userId));
+
+export const addItem = async (userId, { productId, variantId = null, qty }) => {
+  const product = await Product.findOne({ _id: productId, isActive: true }).lean();
+  if (!product) throw ApiError.notFound("PRODUCT_NOT_FOUND");
+  if (variantId && !product.variants.some((v) => v._id === variantId)) {
+    throw ApiError.badRequest("VARIANT_NOT_FOUND", "Variant does not exist for this product");
+  }
+  const variant = product.variants.find((v) => v._id === variantId);
+  const stock = variant?.stock ?? product.stock;
+  if (qty > stock) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${stock} in stock`);
+
+  const cart = await getOrCreateCart(userId);
+  const existing = cart.items.find(
+    (i) => i.productId === productId && i.variantId === variantId,
+  );
+  if (existing) {
+    if (existing.qty + qty > stock) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${stock} in stock`);
+    existing.qty += qty;
+  } else {
+    cart.items.push({ productId, variantId, qty });
+  }
+  await cart.save();
+  return hydrate(cart);
+};
+
+export const updateItem = async (userId, itemId, qty) => {
+  const cart = await getOrCreateCart(userId);
+  const item = cart.items.id(itemId);
+  if (!item) throw ApiError.notFound("CART_ITEM_NOT_FOUND");
+
+  if (qty <= 0) {
+    cart.items.pull(itemId);
+  } else {
+    const product = await Product.findById(item.productId).lean();
+    if (!product) throw ApiError.notFound("PRODUCT_NOT_FOUND");
+    const variant = product.variants.find((v) => v._id === item.variantId);
+    const stock = variant?.stock ?? product.stock;
+    if (qty > stock) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${stock} in stock`);
+    item.qty = qty;
+  }
+  await cart.save();
+  return hydrate(cart);
+};
+
+export const removeItem = async (userId, itemId) => {
+  const cart = await getOrCreateCart(userId);
+  cart.items.pull(itemId);
+  await cart.save();
+  return hydrate(cart);
+};
+
+export const clear = async (userId) => {
+  const cart = await getOrCreateCart(userId);
+  cart.items = [];
+  cart.appliedCouponCode = null;
+  await cart.save();
+  return hydrate(cart);
+};
+
+export const applyCoupon = async (userId, code) => {
+  const cart = await getOrCreateCart(userId);
+  const hydrated = await hydrate(cart);
+  await evaluateCoupon({
+    code,
+    userId,
+    subtotal: hydrated.summary.subtotal,
+    productIds: hydrated.items.map((l) => l.productId),
+  });
+  cart.appliedCouponCode = code.toUpperCase();
+  await cart.save();
+  return hydrate(cart);
+};
+
+export const removeCoupon = async (userId) => {
+  const cart = await getOrCreateCart(userId);
+  cart.appliedCouponCode = null;
+  await cart.save();
+  return hydrate(cart);
+};
+
+export { hydrate as hydrateCart, getOrCreateCart };

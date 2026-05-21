@@ -1,0 +1,49 @@
+import http from "node:http";
+import app from "./app.js";
+import env from "./config/env.js";
+import logger from "./config/logger.js";
+import { connectDatabase, disconnectDatabase } from "./config/database.js";
+import { closeRedis, getRedis } from "./config/redis.js";
+
+const server = http.createServer(app);
+
+const shutdown = async (signal) => {
+  logger.info({ signal }, "Shutdown signal received, closing connections...");
+  server.close(async (err) => {
+    if (err) logger.error({ err }, "Error closing HTTP server");
+    try {
+      await disconnectDatabase();
+      await closeRedis();
+    } catch (e) {
+      logger.error({ err: e }, "Error during shutdown");
+    } finally {
+      process.exit(err ? 1 : 0);
+    }
+  });
+  // hard exit after 15s
+  setTimeout(() => {
+    logger.error("Forcing process exit after 15s");
+    process.exit(1);
+  }, 15_000).unref();
+};
+
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("unhandledRejection", (reason) => logger.error({ err: reason }, "Unhandled promise rejection"));
+process.on("uncaughtException", (err) => {
+  logger.fatal({ err }, "Uncaught exception");
+  shutdown("uncaughtException");
+});
+
+(async () => {
+  try {
+    await connectDatabase();
+    getRedis(); // initialise (no-op if disabled)
+    server.listen(env.PORT, () => {
+      logger.info(`API listening on http://localhost:${env.PORT}${env.API_PREFIX}`);
+    });
+  } catch (err) {
+    logger.fatal({ err }, "Failed to boot server");
+    process.exit(1);
+  }
+})();

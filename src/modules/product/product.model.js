@@ -1,0 +1,101 @@
+import mongoose from "mongoose";
+import { newProductId, newVariantId } from "../../utils/ids.js";
+
+const { Schema } = mongoose;
+
+const variantSchema = new Schema(
+  {
+    _id: { type: String, default: newVariantId },
+    name: { type: String, required: true },
+    sku: { type: String, default: null },
+    salePrice: { type: Number, required: true, min: 0 },
+    mrp: { type: Number, default: null, min: 0 },
+    stock: { type: Number, default: 0, min: 0 },
+    attributes: { type: Schema.Types.Mixed, default: {} },
+  },
+  { _id: true, versionKey: false },
+);
+
+const specSchema = new Schema(
+  {
+    key: { type: String, required: true },
+    value: { type: String, required: true },
+  },
+  { _id: false },
+);
+
+const productSchema = new Schema(
+  {
+    _id: { type: String, default: newProductId },
+    slug: { type: String, required: true, unique: true, index: true },
+    name: { type: String, required: true, trim: true },
+    brand: { type: String, required: true, trim: true, index: true },
+    description: { type: String, default: "" },
+    categoryId: { type: String, required: true, index: true },
+    subcategoryId: { type: String, default: null, index: true },
+
+    mrp: { type: Number, required: true, min: 0 },
+    salePrice: { type: Number, required: true, min: 0 },
+    stock: { type: Number, default: 0, min: 0 },
+    isActive: { type: Boolean, default: true, index: true },
+
+    images: { type: [String], default: [] },
+    thumbnail: { type: String, default: null },
+
+    rating: {
+      average: { type: Number, default: 0, min: 0, max: 5 },
+      total: { type: Number, default: 0, min: 0 },
+      buckets: {
+        1: { type: Number, default: 0 },
+        2: { type: Number, default: 0 },
+        3: { type: Number, default: 0 },
+        4: { type: Number, default: 0 },
+        5: { type: Number, default: 0 },
+      },
+    },
+
+    badges: { type: [String], default: [] },
+    isNew: { type: Boolean, default: false },
+    tags: { type: [String], default: [], index: true },
+    collections: { type: [String], default: [], index: true },
+
+    specifications: { type: [specSchema], default: [] },
+    features: { type: [String], default: [] },
+
+    variants: { type: [variantSchema], default: [] },
+    relatedProductIds: { type: [String], default: [] },
+
+    freeShippingAt: { type: Number, default: 500 },
+    returnPolicyDays: { type: Number, default: 7 },
+
+    salesCount: { type: Number, default: 0, index: true },
+  },
+  {
+    timestamps: true,
+    versionKey: false,
+    toJSON: {
+      transform(_doc, ret) {
+        ret.id = ret._id;
+        delete ret._id;
+        return ret;
+      },
+    },
+  },
+);
+
+productSchema.index({ name: "text", brand: "text", tags: "text" });
+productSchema.index({ categoryId: 1, subcategoryId: 1, isActive: 1, stock: -1 });
+productSchema.index({ salePrice: 1 });
+productSchema.index({ createdAt: -1 });
+
+productSchema.virtual("discountPercent").get(function () {
+  if (!this.mrp || this.mrp <= this.salePrice) return 0;
+  return Math.round(((this.mrp - this.salePrice) / this.mrp) * 100);
+});
+
+productSchema.virtual("isOutOfStock").get(function () {
+  return (this.stock ?? 0) <= 0;
+});
+
+const Product = mongoose.models.Product || mongoose.model("Product", productSchema);
+export default Product;

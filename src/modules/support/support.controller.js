@@ -1,0 +1,83 @@
+import asyncHandler from "../../utils/asyncHandler.js";
+import { ok, created } from "../../utils/ApiResponse.js";
+import ApiError from "../../utils/ApiError.js";
+import SupportTicket, { SupportMessage } from "./support.model.js";
+
+const ticketSummary = (t) => ({
+  id: t._id,
+  subject: t.subject,
+  category: t.category,
+  orderId: t.orderId,
+  status: t.status,
+  lastMessageAt: t.lastMessageAt,
+  createdAt: t.createdAt,
+});
+
+export const createTicket = asyncHandler(async (req, res) => {
+  const ticket = await SupportTicket.create({
+    userId: req.user.id,
+    subject: req.body.subject,
+    category: req.body.category,
+    orderId: req.body.orderId ?? null,
+  });
+  await SupportMessage.create({
+    ticketId: ticket._id,
+    senderId: req.user.id,
+    senderRole: "user",
+    message: req.body.message,
+    attachments: req.body.attachments ?? [],
+  });
+  return created(res, ticketSummary(ticket));
+});
+
+export const listTickets = asyncHandler(async (req, res) => {
+  const docs = await SupportTicket.find({ userId: req.user.id }).sort({ createdAt: -1 }).lean();
+  return ok(res, { data: docs.map(ticketSummary) });
+});
+
+export const getTicket = asyncHandler(async (req, res) => {
+  const ticket = await SupportTicket.findOne({ _id: req.params.id, userId: req.user.id }).lean();
+  if (!ticket) throw ApiError.notFound("TICKET_NOT_FOUND");
+  const messages = await SupportMessage.find({ ticketId: ticket._id }).sort({ createdAt: 1 }).lean();
+  return ok(res, {
+    ...ticketSummary(ticket),
+    thread: messages.map((m) => ({
+      id: m._id,
+      senderRole: m.senderRole,
+      message: m.message,
+      attachments: m.attachments,
+      createdAt: m.createdAt,
+    })),
+  });
+});
+
+export const reply = asyncHandler(async (req, res) => {
+  const ticket = await SupportTicket.findOne({ _id: req.params.id, userId: req.user.id });
+  if (!ticket) throw ApiError.notFound("TICKET_NOT_FOUND");
+  const msg = await SupportMessage.create({
+    ticketId: ticket._id,
+    senderId: req.user.id,
+    senderRole: "user",
+    message: req.body.message,
+    attachments: req.body.attachments ?? [],
+  });
+  ticket.lastMessageAt = msg.createdAt;
+  if (ticket.status === "resolved" || ticket.status === "closed") ticket.status = "open";
+  await ticket.save();
+  return created(res, {
+    id: msg._id,
+    message: msg.message,
+    attachments: msg.attachments,
+    createdAt: msg.createdAt,
+  });
+});
+
+export const channels = asyncHandler(async (_req, res) => {
+  return ok(res, {
+    whatsapp: "+919876543210",
+    phone: "+912672123456",
+    phoneHours: "10am – 9pm",
+    email: "help@husenih.com",
+    responseSla: "Within 24h",
+  });
+});

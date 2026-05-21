@@ -1,0 +1,383 @@
+import mongoose from "mongoose";
+import env from "../../config/env.js";
+import ApiError from "../../utils/ApiError.js";
+import { buildCursorPage, decodeCursor } from "../../utils/pagination.js";
+import Address from "../address/address.model.js";
+import Product from "../product/product.model.js";
+import Cart from "../cart/cart.model.js";
+import { hydrateCart, getOrCreateCart } from "../cart/cart.service.js";
+import { evaluateCoupon } from "../coupon/coupon.service.js";
+import { CouponUsage } from "../coupon/coupon.model.js";
+import { createOrder as createRzpOrder, createRefund } from "../../services/razorpay.service.js";
+import Order, { Refund } from "./order.model.js";
+
+const STATUS_LABELS = {
+  pending_payment: "Pending Payment",
+  placed: "Order Placed",
+  confirmed: "Confirmed",
+  packed: "Packed",
+  dispatched: "Dispatched",
+  out_for_delivery: "Out for Delivery",
+  delivered: "Delivered",
+  cancelled: "Cancelled",
+  returned: "Returned",
+};
+
+const ACTIVE_STATUSES = ["placed", "confirmed", "packed", "dispatched", "out_for_delivery"];
+const CANCELLABLE = ["pending_payment", "placed", "confirmed", "packed"];
+
+const baseTimeline = () => [
+  { code: "placed", label: "Order Placed", at: new Date(), done: true },
+  { code: "confirmed", label: "Confirmed", at: null, done: false, upcoming: true },
+  { code: "packed", label: "Packed", at: null, done: false, upcoming: true },
+  { code: "dispatched", label: "Dispatched", at: null, done: false, upcoming: true },
+  { code: "out_for_delivery", label: "Out for Delivery", at: null, done: false, upcoming: true },
+  { code: "delivered", label: "Delivered", at: null, done: false, upcoming: true },
+];
+
+const snapshotAddress = (addr) => ({
+  name: addr.name,
+  phone: addr.phone,
+  line1: addr.line1,
+  line2: addr.line2,
+  landmark: addr.landmark,
+  city: addr.city,
+  state: addr.state,
+  pincode: addr.pincode,
+  country: addr.country,
+  latitude: addr.latitude,
+  longitude: addr.longitude,
+});
+
+const orderListItem = (o) => ({
+  id: o._id,
+  orderNumber: o.orderNumber,
+  thumbnail: o.items.slice(0, 4).map((i) => i.thumbnail).filter(Boolean),
+  items: o.items.length,
+  total: o.total,
+  status: o.status,
+  statusLabel: STATUS_LABELS[o.status] ?? o.status,
+  paymentMethod: o.payment.method,
+  placedAt: o.placedAt,
+  expectedDelivery: o.expectedDeliveryAt,
+  active: ACTIVE_STATUSES.includes(o.status),
+});
+
+const orderResponse = (o) => ({
+  id: o._id,
+  orderNumber: o.orderNumber,
+  status: o.status,
+  statusLabel: STATUS_LABELS[o.status] ?? o.status,
+  items: o.items,
+  subtotal: o.subtotal,
+  delivery: o.delivery,
+  discount: o.discount,
+  couponCode: o.couponCode,
+  total: o.total,
+  currency: o.currency,
+  address: o.address,
+  payment: {
+    method: o.payment.method,
+    status: o.payment.status,
+    razorpayOrderId: o.payment.razorpayOrderId,
+    razorpayPaymentId: o.payment.razorpayPaymentId,
+    paidAt: o.payment.paidAt,
+    refundedAt: o.payment.refundedAt,
+  },
+  timeline: o.timeline,
+  deliveryAgent: o.deliveryAgent,
+  awb: o.awb,
+  courier: o.courier,
+  invoiceUrl: o.invoiceUrl,
+  placedAt: o.placedAt,
+  expectedDelivery: o.expectedDeliveryAt,
+});
+
+export const quote = async (userId, { addressId, couponCode }) => {
+  const [address, cartDoc] = await Promise.all([
+    Address.findOne({ _id: addressId, userId, isDeleted: false }).lean(),
+    getOrCreateCart(userId),
+  ]);
+  if (!address) throw ApiError.notFound("ADDRESS_NOT_FOUND");
+  if (!cartDoc.items.length) throw ApiError.badRequest("CART_EMPTY", "Cart is empty");
+
+  const hydrated = await hydrateCart(cartDoc);
+  const code = couponCode ?? cartDoc.appliedCouponCode;
+  let discount = 0;
+  if (code) {
+    const result = await evaluateCoupon({
+      code,
+      userId,
+      subtotal: hydrated.summary.subtotal,
+      productIds: hydrated.items.map((l) => l.productId),
+    });
+    discount = result.discount;
+  }
+  const subtotal = hydrated.summary.subtotal;
+  const delivery = hydrated.summary.delivery;
+  const total = Math.max(0, subtotal + delivery - discount);
+
+  return {
+    items: hydrated.items,
+    subtotal,
+    delivery,
+    discount,
+    total,
+    couponCode: code ?? null,
+    codAvailable: true,
+    estimatedDelivery: "Tomorrow by 8 PM",
+    paymentMethods: [
+      { id: "online", label: "Online Payment", providers: ["upi", "cards", "netbanking", "wallets"] },
+      { id: "cod", label: "Cash on Delivery" },
+    ],
+  };
+};
+
+export const placeOrder = async (userId, { addressId, couponCode, payment }, requestMeta = {}) => {
+  const session = await mongoose.startSession();
+  try {
+    let resultOrder;
+    let rzpOrder = null;
+
+    await session.withTransaction(async () => {
+      const [address, cartDoc] = await Promise.all([
+        Address.findOne({ _id: addressId, userId, isDeleted: false }).session(session),
+        Cart.findOne({ userId }).session(session),
+      ]);
+      if (!address) throw ApiError.notFound("ADDRESS_NOT_FOUND");
+      if (!cartDoc || !cartDoc.items.length) throw ApiError.badRequest("CART_EMPTY", "Cart is empty");
+
+      const ids = cartDoc.items.map((i) => i.productId);
+      const products = await Product.find({ _id: { $in: ids }, isActive: true }).session(session);
+      const byId = Object.fromEntries(products.map((p) => [p._id, p]));
+
+      const items = [];
+      let subtotal = 0;
+
+      for (const it of cartDoc.items) {
+        const product = byId[it.productId];
+        if (!product) throw ApiError.badRequest("PRODUCT_UNAVAILABLE", `An item is no longer available`);
+        const variant = it.variantId ? product.variants.find((v) => v._id === it.variantId) : null;
+        const unitPrice = variant?.salePrice ?? product.salePrice;
+        const mrp = variant?.mrp ?? product.mrp;
+        const stock = variant?.stock ?? product.stock;
+        if (it.qty > stock) {
+          throw ApiError.badRequest("OUT_OF_STOCK", `Insufficient stock for ${product.name}`);
+        }
+
+        // decrement stock atomically
+        if (variant) {
+          await Product.updateOne(
+            { _id: product._id, "variants._id": variant._id },
+            { $inc: { "variants.$.stock": -it.qty, salesCount: it.qty } },
+            { session },
+          );
+        } else {
+          await Product.updateOne(
+            { _id: product._id },
+            { $inc: { stock: -it.qty, salesCount: it.qty } },
+            { session },
+          );
+        }
+
+        const lineTotal = unitPrice * it.qty;
+        subtotal += lineTotal;
+        items.push({
+          productId: product._id,
+          variantId: it.variantId,
+          name: product.name,
+          brand: product.brand,
+          variantLabel: variant?.name ?? null,
+          thumbnail: product.thumbnail ?? product.images?.[0] ?? null,
+          unitPrice,
+          mrp,
+          qty: it.qty,
+          lineTotal,
+          categoryId: product.categoryId,
+        });
+      }
+
+      const delivery = subtotal >= 500 ? 0 : 40;
+      const code = couponCode ?? cartDoc.appliedCouponCode;
+      let discount = 0;
+      let couponDoc = null;
+      if (code) {
+        const r = await evaluateCoupon({
+          code,
+          userId,
+          subtotal,
+          productIds: items.map((i) => i.productId),
+        });
+        discount = r.discount;
+        couponDoc = r.coupon;
+      }
+      const total = Math.max(0, subtotal + delivery - discount);
+
+      const [order] = await Order.create(
+        [
+          {
+            userId,
+            status: payment.method === "cod" ? "placed" : "pending_payment",
+            items,
+            subtotal,
+            delivery,
+            discount,
+            couponCode: code ?? null,
+            total,
+            address: snapshotAddress(address),
+            payment: { method: payment.method, status: "pending" },
+            timeline: baseTimeline(),
+            expectedDeliveryAt: new Date(Date.now() + 36 * 60 * 60 * 1000),
+          },
+        ],
+        { session },
+      );
+
+      if (couponDoc) {
+        await CouponUsage.create(
+          [{ couponId: couponDoc._id, code: couponDoc.code, userId, orderId: order._id, discount }],
+          { session },
+        );
+        couponDoc.usedCount = (couponDoc.usedCount ?? 0) + 1;
+        await couponDoc.save({ session });
+      }
+
+      if (payment.method === "online") {
+        rzpOrder = await createRzpOrder({
+          amountInPaise: Math.round(total * 100),
+          currency: "INR",
+          receipt: order.orderNumber,
+          notes: { internalOrderId: order._id, userId },
+        });
+        order.payment.razorpayOrderId = rzpOrder.id;
+        await order.save({ session });
+      }
+
+      // clear cart
+      cartDoc.items = [];
+      cartDoc.appliedCouponCode = null;
+      await cartDoc.save({ session });
+
+      resultOrder = order;
+    });
+
+    const response = { order: orderResponse(resultOrder) };
+    if (resultOrder.payment.method === "online") {
+      response.razorpay = {
+        orderId: rzpOrder.id,
+        amount: rzpOrder.amount,
+        currency: rzpOrder.currency,
+        keyId: env.RAZORPAY_KEY_ID,
+        prefill: {
+          contact: resultOrder.address.phone,
+          name: resultOrder.address.name,
+          email: null,
+        },
+        theme: { color: "#E8A020" },
+        notes: { internalOrderId: resultOrder._id },
+      };
+    }
+    return response;
+  } finally {
+    session.endSession();
+  }
+};
+
+export const listOrders = async (userId, query) => {
+  const filter = { userId };
+  switch (query.status) {
+    case "active":
+      filter.status = { $in: ACTIVE_STATUSES.concat("pending_payment") };
+      break;
+    case "delivered":
+      filter.status = "delivered";
+      break;
+    case "cancelled":
+      filter.status = "cancelled";
+      break;
+    case "returns":
+      filter.status = "returned";
+      break;
+    default:
+      break;
+  }
+  const cursor = decodeCursor(query.cursor);
+  if (cursor?.placedAt) {
+    filter.placedAt = { $lt: new Date(cursor.placedAt) };
+  }
+
+  const docs = await Order.find(filter).sort({ placedAt: -1 }).limit(query.limit + 1).lean();
+  const { data, page } = buildCursorPage(docs, query.limit, { secondaryField: "placedAt" });
+  return { data: data.map(orderListItem), page };
+};
+
+export const getOrder = async (userId, id) => {
+  const order = await Order.findOne({ _id: id, userId });
+  if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
+  return orderResponse(order);
+};
+
+export const cancelOrder = async (userId, id, { reason, notes }) => {
+  const order = await Order.findOne({ _id: id, userId });
+  if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
+  if (!CANCELLABLE.includes(order.status)) {
+    throw ApiError.conflict("NOT_CANCELLABLE", "Order can no longer be cancelled");
+  }
+  order.status = "cancelled";
+  order.cancelReason = reason;
+  order.cancelNotes = notes ?? null;
+  order.timeline.push({ code: "cancelled", label: "Cancelled", at: new Date(), done: true });
+
+  if (order.payment.method === "online" && order.payment.status === "paid") {
+    const refund = await createRefund({
+      paymentId: order.payment.razorpayPaymentId,
+      amountInPaise: order.total * 100,
+      notes: { reason, orderId: order._id },
+    });
+    await Refund.create({
+      paymentId: order.payment._id,
+      orderId: order._id,
+      amount: order.total,
+      status: refund.status === "processed" ? "processed" : "pending",
+      expectedBy: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000),
+      providerRefundId: refund.id,
+    });
+    order.payment.status = "refunded";
+    order.payment.refundedAt = new Date();
+  }
+
+  // restock — best effort
+  for (const item of order.items) {
+    if (item.variantId) {
+      await Product.updateOne(
+        { _id: item.productId, "variants._id": item.variantId },
+        { $inc: { "variants.$.stock": item.qty } },
+      );
+    } else {
+      await Product.updateOne({ _id: item.productId }, { $inc: { stock: item.qty } });
+    }
+  }
+
+  await order.save();
+  return orderResponse(order);
+};
+
+export const reorder = async (userId, id) => {
+  const order = await Order.findOne({ _id: id, userId });
+  if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
+
+  const cart = await Cart.findOneAndUpdate(
+    { userId },
+    { $setOnInsert: { userId } },
+    { new: true, upsert: true },
+  );
+  for (const it of order.items) {
+    const existing = cart.items.find((i) => i.productId === it.productId && i.variantId === it.variantId);
+    if (existing) existing.qty += it.qty;
+    else cart.items.push({ productId: it.productId, variantId: it.variantId, qty: it.qty });
+  }
+  await cart.save();
+  return hydrateCart(cart);
+};
+
+export { orderResponse, STATUS_LABELS };
