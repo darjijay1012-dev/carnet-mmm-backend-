@@ -16,6 +16,7 @@ router.get(
       forceUpdate: cfg.forceUpdate,
       maintenance: cfg.maintenance,
       featureFlags: cfg.featureFlags,
+      limits: cfg.limits,
       store: cfg.store,
       policies: cfg.policies,
     });

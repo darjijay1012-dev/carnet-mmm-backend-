@@ -24,7 +24,6 @@ export const sendOtp = async ({ phone }) => {
     expiresIn: 300,
     channel: v.channel,
     maskedPhone: maskPhone(phone),
-    ...(v.dev ? { devNotice: "DEV: use OTP 123456" } : {}),
   };
 };
 

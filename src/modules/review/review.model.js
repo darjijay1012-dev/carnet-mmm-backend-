@@ -18,10 +18,19 @@ const reviewSchema = new Schema(
     verifiedPurchase: { type: Boolean, default: false },
     status: {
       type: String,
-      enum: ["approved", "pending_moderation", "rejected"],
+      enum: ["approved", "pending_moderation", "rejected", "flagged", "pending"],
       default: "approved",
       index: true,
     },
+    // Admin moderation extensions
+    rejectReason: { type: String, default: null },
+    flagReason: { type: String, default: null },
+    adminReply: {
+      text: { type: String, default: null },
+      repliedBy: { type: String, default: null },
+      repliedAt: { type: Date, default: null },
+    },
+    deletedAt: { type: Date, default: null, index: true },
   },
   {
     timestamps: true,

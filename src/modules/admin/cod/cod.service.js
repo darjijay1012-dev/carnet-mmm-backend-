@@ -1,0 +1,214 @@
+import Order from "../../order/order.model.js";
+import CodCollection, { CodReconciliation } from "../models/codCollection.model.js";
+import ApiError from "../../../utils/ApiError.js";
+import { buildMeta, parsePagination } from "../admin.response.js";
+import { writeAudit } from "../models/auditLog.model.js";
+
+// Auto-sync: every COD order in `orders` should have a matching `cod_collections` row.
+const ensureCollection = async (order) => {
+  if (order.payment?.method !== "cod") return null;
+  const existing = await CodCollection.findOne({ orderId: order._id });
+  if (existing) return existing;
+  return CodCollection.create({
+    orderId: order._id,
+    customerId: order.userId,
+    customer: order.address?.name ?? "—",
+    address: [order.address?.line1, order.address?.city].filter(Boolean).join(", "),
+    amount: order.total,
+    agentId: order.deliveryAgent?.id ?? null,
+    agentName: order.deliveryAgent?.name ?? null,
+    zone: order.zone ?? null,
+    collectionStatus: order.status === "delivered" ? "Collected" : "Pending",
+    collected: order.status === "delivered" ? order.total : null,
+    date: order.placedAt,
+  });
+};
+
+const toRow = (c) => ({
+  orderId: c.orderId,
+  customer: c.customer,
+  address: c.address,
+  amount: c.amount,
+  agent: c.agentName ?? "Unassigned",
+  collectionStatus: c.collectionStatus,
+  collected: c.collected,
+  date: c.date,
+});
+
+const ensureCovered = async (filter) => {
+  // Hydrate any missing rows from new COD orders that haven't been registered yet.
+  const recentCod = await Order.find({ "payment.method": "cod" }).sort({ placedAt: -1 }).limit(500).lean();
+  await Promise.all(recentCod.map((o) => ensureCollection(o)));
+  return filter;
+};
+
+export const list = async (q) => {
+  const { page, limit, skip } = parsePagination(q);
+  await ensureCovered();
+  const filter = {};
+  if (q.agent) filter.agentId = q.agent;
+  if (q.zone) filter.zone = q.zone;
+  if (q.status && q.status !== "All") filter.collectionStatus = q.status;
+  if (q.date) {
+    const start = new Date(q.date);
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    filter.date = { $gte: start, $lt: end };
+  }
+  const [docs, total] = await Promise.all([
+    CodCollection.find(filter).sort({ date: -1 }).skip(skip).limit(limit).lean(),
+    CodCollection.countDocuments(filter),
+  ]);
+  return { data: docs.map(toRow), meta: buildMeta(page, limit, total) };
+};
+
+export const summary = async ({ date } = {}) => {
+  await ensureCovered();
+  const day = date ? new Date(date) : new Date();
+  day.setHours(0, 0, 0, 0);
+  const dayEnd = new Date(day);
+  dayEnd.setDate(dayEnd.getDate() + 1);
+  const monthStart = new Date(day.getFullYear(), day.getMonth(), 1);
+
+  const [today, pending, thisMonth] = await Promise.all([
+    CodCollection.aggregate([
+      { $match: { date: { $gte: day, $lt: dayEnd } } },
+      {
+        $group: {
+          _id: null,
+          orders: { $sum: 1 },
+          collected: { $sum: { $cond: [{ $eq: ["$collectionStatus", "Collected"] }, "$collected", 0] } },
+        },
+      },
+    ]),
+    CodCollection.aggregate([
+      { $match: { collectionStatus: "Pending" } },
+      { $group: { _id: null, v: { $sum: "$amount" } } },
+    ]),
+    CodCollection.aggregate([
+      { $match: { collectionStatus: "Collected", confirmedAt: { $gte: monthStart } } },
+      { $group: { _id: null, v: { $sum: "$collected" } } },
+    ]),
+  ]);
+
+  const t = today[0] ?? { orders: 0, collected: 0 };
+  const conversionRate = t.orders ? Math.round((t.collected / (t.orders * 1)) * 0) : 0;
+  // conversion rate (% of orders successfully collected)
+  const collectedCount = await CodCollection.countDocuments({
+    date: { $gte: day, $lt: dayEnd },
+    collectionStatus: "Collected",
+  });
+  return {
+    codOrdersToday: t.orders,
+    cashCollectedToday: t.collected,
+    pendingCollection: pending[0]?.v ?? 0,
+    conversionRate: t.orders ? Math.round((collectedCount / t.orders) * 100) : 0,
+    thisMonth: thisMonth[0]?.v ?? 0,
+    _trendsReserved: conversionRate,
+  };
+};
+
+export const confirm = async (orderId, body, req) => {
+  const doc = await CodCollection.findOne({ orderId });
+  if (!doc) throw ApiError.notFound("NOT_FOUND", "COD record not found");
+  doc.collectionStatus = "Collected";
+  doc.collected = body.amount;
+  doc.confirmedBy = body.confirmedBy ?? req?.admin?.id ?? null;
+  doc.confirmedAt = new Date();
+  if (body.note) doc.failureReason = null;
+  await doc.save();
+
+  await Order.updateOne({ _id: orderId }, { $set: { "payment.status": "paid", "payment.paidAt": new Date() } });
+
+  await writeAudit({
+    req,
+    action: "cod.confirm",
+    resource: "cod",
+    resourceId: doc._id,
+    after: { amount: body.amount },
+  });
+  return toRow(doc.toObject());
+};
+
+export const retry = async (orderId, req) => {
+  const doc = await CodCollection.findOne({ orderId });
+  if (!doc) throw ApiError.notFound("NOT_FOUND", "COD record not found");
+  if (doc.collectionStatus !== "Failed") {
+    throw ApiError.badRequest("INVALID_STATE", "Only failed collections can be retried");
+  }
+  doc.collectionStatus = "Pending";
+  doc.retryCount += 1;
+  doc.failureReason = null;
+  await doc.save();
+  await writeAudit({ req, action: "cod.retry", resource: "cod", resourceId: doc._id });
+  return toRow(doc.toObject());
+};
+
+export const reconcile = async (body, req) => {
+  if (body.idempotencyKey) {
+    const prior = await CodReconciliation.findOne({ idempotencyKey: body.idempotencyKey });
+    if (prior) return { matched: prior.matched, variance: prior.variance, id: prior._id };
+  }
+  const day = new Date(body.date);
+  day.setHours(0, 0, 0, 0);
+  const next = new Date(day);
+  next.setDate(next.getDate() + 1);
+  const agg = await CodCollection.aggregate([
+    {
+      $match: {
+        agentId: body.agentId,
+        confirmedAt: { $gte: day, $lt: next },
+        collectionStatus: "Collected",
+      },
+    },
+    { $group: { _id: null, v: { $sum: "$collected" } } },
+  ]);
+  const expected = agg[0]?.v ?? 0;
+  const variance = body.physicalAmount - expected;
+  const matched = variance === 0;
+
+  const rec = await CodReconciliation.create({
+    date: day,
+    agentId: body.agentId,
+    physicalAmount: body.physicalAmount,
+    expectedAmount: expected,
+    variance,
+    matched,
+    idempotencyKey: body.idempotencyKey ?? null,
+    reconciledBy: req?.admin?.id ?? null,
+  });
+  await writeAudit({
+    req,
+    action: "cod.reconcile",
+    resource: "cod",
+    resourceId: rec._id,
+    meta: { agentId: body.agentId, expected, physicalAmount: body.physicalAmount, variance },
+  });
+  return { matched, variance, expectedAmount: expected, id: rec._id };
+};
+
+export const exportCsv = async (q = {}) => {
+  await ensureCovered();
+  const filter = {};
+  if (q.agent) filter.agentId = q.agent;
+  if (q.zone) filter.zone = q.zone;
+  if (q.status && q.status !== "All") filter.collectionStatus = q.status;
+  const docs = await CodCollection.find(filter).limit(10000).lean();
+  const headers = ["orderId", "customer", "amount", "agent", "status", "collected", "date"];
+  const lines = [headers.join(",")];
+  for (const d of docs) {
+    lines.push(
+      [
+        d.orderId,
+        JSON.stringify(d.customer),
+        d.amount,
+        JSON.stringify(d.agentName ?? ""),
+        d.collectionStatus,
+        d.collected ?? "",
+        new Date(d.date).toISOString(),
+      ].join(","),
+    );
+  }
+  return { content: lines.join("\n"), filename: `cod-${Date.now()}.csv` };
+};

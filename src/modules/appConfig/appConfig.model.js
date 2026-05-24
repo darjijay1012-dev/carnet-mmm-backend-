@@ -12,6 +12,13 @@ const appConfigSchema = new Schema(
       message: { type: String, default: null },
     },
     featureFlags: { type: Schema.Types.Mixed, default: { guestCheckout: false, wishlistShare: true } },
+    limits: {
+      codLimit: { type: Number, default: 5000 },
+      cartMaxItems: { type: Number, default: 50 },
+      cartMaxQtyPerItem: { type: Number, default: 10 },
+      minOrderValue: { type: Number, default: 0 },
+      freeDeliveryAbove: { type: Number, default: 499 },
+    },
     store: {
       name: { type: String, default: "Huseni Stationery & Paper Mart" },
       address: { type: String, default: "Pinjarwad M.G. Road, Godhra – 389001" },

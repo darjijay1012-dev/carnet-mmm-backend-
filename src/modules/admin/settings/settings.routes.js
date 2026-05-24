@@ -1,0 +1,16 @@
+import { Router } from "express";
+import validate from "../../../middlewares/validate.middleware.js";
+import { requireAdmin, requirePerms } from "../admin.middleware.js";
+import * as ctl from "./settings.controller.js";
+import { pincodeCheckSchema, updateSettingsSchema } from "./settings.validation.js";
+
+const router = Router();
+router.use(requireAdmin);
+
+router.get("/", requirePerms("settings:read"), ctl.get);
+router.patch("/", requirePerms("settings:write"), validate({ body: updateSettingsSchema }), ctl.update);
+router.post("/payments/test-razorpay", requirePerms("settings:write"), ctl.testRazorpay);
+router.post("/shipping/test-shiprocket", requirePerms("settings:write"), ctl.testShiprocket);
+router.post("/pincode-check", requirePerms("settings:read"), validate({ body: pincodeCheckSchema }), ctl.pincodeCheck);
+
+export default router;

@@ -15,13 +15,16 @@ const getClient = () => {
 const isConfigured = () => Boolean(getClient() && env.TWILIO_VERIFY_SERVICE_SID);
 
 /**
- * Start an OTP verification flow. In dev (no Twilio creds), we short-circuit
- * with a fake session and the always-accepted code "123456".
+ * Start an OTP verification flow via Twilio Verify. Throws when Twilio is not
+ * configured — there is no dev/test bypass and no fixed acceptance code.
  */
 export const startVerification = async (phone) => {
   if (!isConfigured()) {
-    logger.warn({ phone }, "Twilio not configured; using DEV OTP (123456)");
-    return { sid: `dev_${Date.now()}`, channel: "sms", dev: true };
+    logger.error({ phone }, "Twilio Verify not configured — cannot send OTP");
+    throw ApiError.internal(
+      "OTP_SERVICE_UNAVAILABLE",
+      "OTP service is temporarily unavailable. Please try again later.",
+    );
   }
   try {
     const v = await getClient()
@@ -36,7 +39,11 @@ export const startVerification = async (phone) => {
 
 export const checkVerification = async (phone, code) => {
   if (!isConfigured()) {
-    return { approved: code === "123456", dev: true };
+    logger.error({ phone }, "Twilio Verify not configured — cannot verify OTP");
+    throw ApiError.internal(
+      "OTP_SERVICE_UNAVAILABLE",
+      "OTP service is temporarily unavailable. Please try again later.",
+    );
   }
   try {
     const result = await getClient()

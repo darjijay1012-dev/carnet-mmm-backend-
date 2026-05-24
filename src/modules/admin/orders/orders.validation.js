@@ -1,0 +1,46 @@
+import { z } from "zod";
+import { ADMIN_ORDER_STATUSES } from "../admin.mappers.js";
+
+export const listOrdersSchema = z
+  .object({
+    status: z.union([z.enum(ADMIN_ORDER_STATUSES), z.literal("All")]).optional(),
+    search: z.string().trim().optional(),
+    dateFrom: z.string().datetime().optional().or(z.string().date().optional()),
+    dateTo: z.string().datetime().optional().or(z.string().date().optional()),
+    paymentMethod: z.enum(["UPI", "Card", "COD", "Wallet", "All"]).optional(),
+    city: z.string().trim().optional(),
+    page: z.coerce.number().int().positive().optional(),
+    limit: z.coerce.number().int().positive().max(100).optional(),
+    sort: z.string().optional(),
+  })
+  .passthrough();
+
+export const updateStatusSchema = z.object({
+  status: z.enum(ADMIN_ORDER_STATUSES),
+  awb: z.string().trim().optional(),
+  agent: z.string().trim().optional(),
+  note: z.string().trim().optional(),
+});
+
+export const internalNoteSchema = z.object({
+  internalNote: z.string().max(2000),
+});
+
+export const cancelOrderSchema = z.object({
+  reason: z.string().trim().min(1),
+  refund: z.boolean().optional().default(false),
+});
+
+export const exportSchema = z.object({
+  status: z.union([z.enum(ADMIN_ORDER_STATUSES), z.literal("All")]).optional(),
+  dateFrom: z.string().optional(),
+  dateTo: z.string().optional(),
+  paymentMethod: z.enum(["UPI", "Card", "COD", "Wallet", "All"]).optional(),
+  city: z.string().optional(),
+});
+
+export const bulkStatusSchema = z.object({
+  ids: z.array(z.string().trim().min(1)).min(1).max(500),
+  status: z.enum(ADMIN_ORDER_STATUSES),
+  note: z.string().trim().max(500).optional(),
+});

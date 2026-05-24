@@ -10,6 +10,7 @@ const subCategorySchema = new Schema(
     name: { type: String, required: true },
     icon: { type: String, default: null },
     sortOrder: { type: Number, default: 0 },
+    isActive: { type: Boolean, default: true },
   },
   { _id: true, versionKey: false },
 );

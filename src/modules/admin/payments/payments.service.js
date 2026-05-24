@@ -1,0 +1,195 @@
+import Order, { Refund } from "../../order/order.model.js";
+import ApiError from "../../../utils/ApiError.js";
+import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
+import { PAYMENT_METHOD_TO_DB, PAYMENT_STATUS_FROM_DB } from "../admin.mappers.js";
+import { writeAudit } from "../models/auditLog.model.js";
+
+const methodFromOrder = (o) => (o.payment?.method === "cod" ? "COD" : "UPI");
+
+const toPayment = (o) => ({
+  id: o.payment?._id ?? `pmt_${o._id}`,
+  orderId: o.orderNumber ?? o._id,
+  customer: o.address?.name ?? "—",
+  amount: o.total,
+  method: methodFromOrder(o),
+  gatewayId: o.payment?.razorpayPaymentId ?? null,
+  status: PAYMENT_STATUS_FROM_DB[o.payment?.status] ?? "Pending",
+  date: o.payment?.paidAt ?? o.placedAt ?? o.createdAt,
+});
+
+const buildFilter = (q) => {
+  const f = {};
+  if (q.method && q.method !== "All") f["payment.method"] = PAYMENT_METHOD_TO_DB(q.method);
+  if (q.status && q.status !== "All") {
+    const inverse = {
+      Captured: ["paid", "authorized"],
+      Pending: ["pending"],
+      Failed: ["failed", "cancelled"],
+      Refunded: ["refunded"],
+    };
+    f["payment.status"] = { $in: inverse[q.status] };
+  }
+  if (q.dateFrom || q.dateTo) {
+    f.placedAt = {};
+    if (q.dateFrom) f.placedAt.$gte = new Date(q.dateFrom);
+    if (q.dateTo) f.placedAt.$lte = new Date(q.dateTo);
+  }
+  return f;
+};
+
+export const list = async (q) => {
+  const { page, limit, skip } = parsePagination(q);
+  const sort = parseSort(q.sort, { date: "placedAt", amount: "total" }, { placedAt: -1 });
+  const filter = buildFilter(q);
+  const [docs, total] = await Promise.all([
+    Order.find(filter).sort(sort).skip(skip).limit(limit).lean(),
+    Order.countDocuments(filter),
+  ]);
+  return { data: docs.map(toPayment), meta: buildMeta(page, limit, total) };
+};
+
+export const summary = async ({ period = "30D" } = {}) => {
+  const days = period === "90D" ? 90 : period === "7D" ? 7 : 30;
+  const since = new Date();
+  since.setDate(since.getDate() - days);
+
+  const monthStart = new Date();
+  monthStart.setDate(1);
+  monthStart.setHours(0, 0, 0, 0);
+
+  const lastMonthStart = new Date(monthStart);
+  lastMonthStart.setMonth(lastMonthStart.getMonth() - 1);
+
+  const [periodAgg, monthAgg, prevMonthAgg, codPending, refundsAgg] = await Promise.all([
+    Order.aggregate([
+      { $match: { placedAt: { $gte: since }, "payment.status": { $in: ["paid", "authorized"] } } },
+      { $group: { _id: null, v: { $sum: "$total" } } },
+    ]),
+    Order.aggregate([
+      { $match: { placedAt: { $gte: monthStart }, "payment.status": { $in: ["paid", "authorized"] } } },
+      { $group: { _id: null, v: { $sum: "$total" } } },
+    ]),
+    Order.aggregate([
+      {
+        $match: {
+          placedAt: { $gte: lastMonthStart, $lt: monthStart },
+          "payment.status": { $in: ["paid", "authorized"] },
+        },
+      },
+      { $group: { _id: null, v: { $sum: "$total" } } },
+    ]),
+    Order.aggregate([
+      {
+        $match: {
+          "payment.method": "cod",
+          status: { $nin: ["delivered", "cancelled"] },
+        },
+      },
+      { $group: { _id: null, v: { $sum: "$total" } } },
+    ]),
+    Refund.aggregate([
+      { $match: { createdAt: { $gte: monthStart }, status: "processed" } },
+      { $group: { _id: null, v: { $sum: "$amount" } } },
+    ]),
+  ]);
+
+  const month = monthAgg[0]?.v ?? 0;
+  const prevMonth = prevMonthAgg[0]?.v ?? 0;
+  const delta = month - prevMonth;
+  const pctV = prevMonth ? Math.round(((month - prevMonth) / prevMonth) * 100) : 0;
+
+  return {
+    totalRevenue: periodAgg[0]?.v ?? 0,
+    thisMonth: month,
+    codPending: codPending[0]?.v ?? 0,
+    refunds: refundsAgg[0]?.v ?? 0,
+    trends: {
+      revenue: `${pctV >= 0 ? "+" : ""}${pctV}%`,
+      thisMonth: `${delta >= 0 ? "+" : "-"}₹${Math.abs(delta).toLocaleString("en-IN")} vs prev month`,
+    },
+  };
+};
+
+const PALETTE = { UPI: "#1C2951", Card: "#E8A020", COD: "#9298A8", Wallet: "#2D9B4E" };
+
+export const methodBreakdown = async ({ period = "30D" } = {}) => {
+  const days = period === "90D" ? 90 : period === "7D" ? 7 : 30;
+  const since = new Date();
+  since.setDate(since.getDate() - days);
+
+  const rows = await Order.aggregate([
+    { $match: { placedAt: { $gte: since }, status: { $ne: "cancelled" } } },
+    { $group: { _id: "$payment.method", count: { $sum: 1 }, amount: { $sum: "$total" } } },
+  ]);
+
+  // Map DB method -> display
+  let total = 0;
+  for (const r of rows) total += r.count;
+  return rows.map((r) => {
+    const name = r._id === "cod" ? "COD" : "UPI";
+    return {
+      name,
+      value: total ? Math.round((r.count / total) * 100) : 0,
+      amount: r.amount,
+      color: PALETTE[name] ?? "#9298A8",
+    };
+  });
+};
+
+export const refund = async (id, body, req) => {
+  // `id` may be payment id (`pmt_*`) or order id. Look up the order either way.
+  const order = await Order.findOne({
+    $or: [{ "payment._id": id }, { _id: id }, { orderNumber: id }],
+  });
+  if (!order) throw ApiError.notFound("NOT_FOUND", "Payment not found");
+
+  if (body.idempotencyKey) {
+    const existing = await Refund.findOne({ providerRefundId: body.idempotencyKey });
+    if (existing) return existing.toObject();
+  }
+
+  const refundDoc = await Refund.create({
+    paymentId: order.payment?._id ?? `pmt_${order._id}`,
+    orderId: order._id,
+    amount: body.amount,
+    status: order.payment?.method === "online" ? "pending" : "processed",
+    providerRefundId: body.idempotencyKey ?? null,
+    expectedBy: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+  });
+
+  if (body.amount >= order.total) {
+    order.payment.status = "refunded";
+    order.payment.refundedAt = new Date();
+    await order.save();
+  }
+
+  await writeAudit({
+    req,
+    action: "payment.refund",
+    resource: "order",
+    resourceId: order._id,
+    meta: { amount: body.amount, reason: body.reason },
+  });
+
+  return {
+    id: refundDoc._id,
+    orderId: order.orderNumber ?? order._id,
+    amount: refundDoc.amount,
+    status: refundDoc.status,
+    expectedBy: refundDoc.expectedBy,
+  };
+};
+
+export const exportCsv = async (q) => {
+  const filter = buildFilter(q);
+  const docs = await Order.find(filter).limit(10000).lean();
+  const headers = ["paymentId", "orderId", "customer", "amount", "method", "status", "date"];
+  const lines = [headers.join(",")];
+  for (const o of docs) {
+    const p = toPayment(o);
+    lines.push(
+      [p.id, p.orderId, JSON.stringify(p.customer), p.amount, p.method, p.status, new Date(p.date).toISOString()].join(","),
+    );
+  }
+  return { content: lines.join("\n"), filename: `payments-${Date.now()}.csv` };
+};

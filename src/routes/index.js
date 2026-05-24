@@ -22,6 +22,7 @@ import configRoutes from "../modules/appConfig/config.routes.js";
 import homeRoutes from "../modules/appConfig/home.routes.js";
 import uploadRoutes from "../modules/upload/upload.routes.js";
 import webhookRoutes from "../modules/webhook/webhook.routes.js";
+import adminRoutes from "../modules/admin/admin.routes.js";
 
 const router = Router();
 
@@ -47,5 +48,10 @@ router.use("/config", configRoutes);
 router.use("/home", homeRoutes);
 router.use("/uploads", uploadRoutes);
 router.use("/webhooks", webhookRoutes);
+
+// Admin panel API — all endpoints documented in API_SPEC.md.
+// Lives under /admin/* with its own auth, RBAC, and response envelope
+// (`{ success, data, meta }` for success; `{ success: false, error }` for failures).
+router.use("/admin", adminRoutes);
 
 export default router;

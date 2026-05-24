@@ -1,0 +1,298 @@
+import Product from "../../product/product.model.js";
+import Category from "../../category/category.model.js";
+import ApiError from "../../../utils/ApiError.js";
+import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
+import { PRODUCT_STATUS } from "../admin.mappers.js";
+import { writeAudit } from "../models/auditLog.model.js";
+
+const lowStockThresholdOf = (p) => p.lowStockThreshold ?? 5;
+
+const toAdminProduct = (p, categoryName, subcategoryName) => ({
+  id: p._id,
+  name: p.name,
+  brand: p.brand,
+  sku: p.sku ?? null,
+  category: categoryName ?? p.categoryId,
+  subcategory: subcategoryName ?? p.subcategoryId,
+  description: p.description ?? "",
+  mrp: p.mrp,
+  salePrice: p.salePrice,
+  stock: p.stock ?? 0,
+  lowStockThreshold: lowStockThresholdOf(p),
+  status: PRODUCT_STATUS.toDisplay(p),
+  featured: Boolean(p.featured),
+  bestSeller: Boolean(p.bestSeller || (p.badges ?? []).includes("Best Seller")),
+  newArrival: Boolean(p.newArrival || p.isNew),
+  imageUrl: p.thumbnail ?? p.images?.[0] ?? null,
+  images: p.images ?? [],
+  tags: p.tags ?? [],
+  slug: p.slug,
+  variants: (p.variants ?? []).map((v) => ({
+    type: v.type ?? "variant",
+    value: v.value ?? v.name,
+    priceOffset: typeof v.priceOffset === "number" ? v.priceOffset : (v.salePrice ?? p.salePrice) - p.salePrice,
+    stock: v.stock ?? 0,
+    sku: v.sku ?? null,
+  })),
+  lastRestocked: p.lastRestockedAt ?? p.updatedAt,
+});
+
+const hydrate = async (docs) => {
+  const catIds = [...new Set(docs.map((d) => d.categoryId).filter(Boolean))];
+  const cats = catIds.length ? await Category.find({ _id: { $in: catIds } }).lean() : [];
+  const byId = new Map(cats.map((c) => [c._id, c]));
+  return docs.map((d) => {
+    const c = byId.get(d.categoryId);
+    const sub = c?.subcategories?.find((s) => s._id === d.subcategoryId);
+    return toAdminProduct(d, c?.name, sub?.name);
+  });
+};
+
+export const list = async (q) => {
+  const { page, limit, skip } = parsePagination(q);
+  const sort = parseSort(
+    q.sort,
+    { name: "name", price: "salePrice", stock: "stock", created: "createdAt", sales: "salesCount" },
+    { createdAt: -1 },
+  );
+
+  const filter = {};
+  if (q.category && q.category !== "All") {
+    // Accept category name or id
+    const c = await Category.findOne({ $or: [{ _id: q.category }, { name: q.category }, { slug: q.category }] }).lean();
+    filter.categoryId = c?._id ?? q.category;
+  }
+  if (q.status && q.status !== "All") {
+    if (q.status === "Draft") filter.isActive = false;
+    else if (q.status === "Out of Stock") {
+      filter.isActive = true;
+      filter.stock = { $lte: 0 };
+    } else {
+      filter.isActive = true;
+      filter.stock = { $gt: 0 };
+    }
+  }
+  if (q.featured !== undefined) filter.featured = q.featured;
+  if (q.lowStock) {
+    filter.$expr = { $lte: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] };
+  }
+  if (q.search) {
+    const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    filter.$or = [{ name: r }, { brand: r }, { sku: r }, { slug: r }];
+  }
+
+  const [docs, total] = await Promise.all([
+    Product.find(filter).sort(sort).skip(skip).limit(limit).lean(),
+    Product.countDocuments(filter),
+  ]);
+  const data = await hydrate(docs);
+  return { data, meta: buildMeta(page, limit, total) };
+};
+
+export const getById = async (id) => {
+  const p = await Product.findOne({ $or: [{ _id: id }, { slug: id }] }).lean();
+  if (!p) throw ApiError.notFound("NOT_FOUND", "Product not found");
+  const [admin] = await hydrate([p]);
+  return admin;
+};
+
+const buildProductFromBody = async (body) => {
+  const cat = await Category.findOne({
+    $or: [{ _id: body.category }, { name: body.category }, { slug: body.category }],
+  }).lean();
+  if (!cat) throw ApiError.badRequest("VALIDATION_ERROR", "Unknown category", { field: "category" });
+  let subId = null;
+  if (body.subcategory) {
+    const sub = (cat.subcategories ?? []).find(
+      (s) => s._id === body.subcategory || s.name === body.subcategory || s.slug === body.subcategory,
+    );
+    subId = sub?._id ?? null;
+  }
+  return {
+    name: body.name,
+    brand: body.brand,
+    sku: body.sku,
+    slug: body.slug,
+    categoryId: cat._id,
+    subcategoryId: subId,
+    description: body.description ?? "",
+    mrp: body.mrp,
+    salePrice: body.salePrice,
+    stock: body.stock ?? 0,
+    lowStockThreshold: body.lowStockThreshold ?? 5,
+    isActive: body.status ? body.status === "Active" : true,
+    featured: body.featured ?? false,
+    bestSeller: body.bestSeller ?? false,
+    newArrival: body.newArrival ?? false,
+    isNew: body.newArrival ?? false,
+    thumbnail: body.imageUrl ?? body.images?.[0] ?? null,
+    images: body.images ?? (body.imageUrl ? [body.imageUrl] : []),
+    tags: body.tags ?? [],
+    variants: (body.variants ?? []).map((v) => ({
+      name: v.value,
+      sku: v.sku ?? null,
+      salePrice: body.salePrice + (v.priceOffset ?? 0),
+      stock: v.stock ?? 0,
+      type: v.type,
+      value: v.value,
+      priceOffset: v.priceOffset ?? 0,
+    })),
+  };
+};
+
+export const create = async (body, req) => {
+  const data = await buildProductFromBody(body);
+  try {
+    const doc = await Product.create(data);
+    await writeAudit({ req, action: "product.create", resource: "product", resourceId: doc._id, after: data });
+    return getById(doc._id);
+  } catch (e) {
+    if (e?.code === 11000) throw ApiError.conflict("CONFLICT", "SKU or slug already exists");
+    throw e;
+  }
+};
+
+export const update = async (id, body, req) => {
+  const existing = await Product.findById(id);
+  if (!existing) throw ApiError.notFound("NOT_FOUND", "Product not found");
+  const patch = {};
+  if (body.name !== undefined) patch.name = body.name;
+  if (body.brand !== undefined) patch.brand = body.brand;
+  if (body.sku !== undefined) patch.sku = body.sku;
+  if (body.slug !== undefined) patch.slug = body.slug;
+  if (body.description !== undefined) patch.description = body.description;
+  if (body.mrp !== undefined) patch.mrp = body.mrp;
+  if (body.salePrice !== undefined) patch.salePrice = body.salePrice;
+  if (body.stock !== undefined) patch.stock = body.stock;
+  if (body.lowStockThreshold !== undefined) patch.lowStockThreshold = body.lowStockThreshold;
+  if (body.status !== undefined) patch.isActive = body.status === "Active";
+  if (body.featured !== undefined) patch.featured = body.featured;
+  if (body.bestSeller !== undefined) patch.bestSeller = body.bestSeller;
+  if (body.newArrival !== undefined) {
+    patch.newArrival = body.newArrival;
+    patch.isNew = body.newArrival;
+  }
+  if (body.tags !== undefined) patch.tags = body.tags;
+  if (body.imageUrl !== undefined) patch.thumbnail = body.imageUrl;
+  if (body.images !== undefined) patch.images = body.images;
+  if (body.category !== undefined) {
+    const cat = await Category.findOne({
+      $or: [{ _id: body.category }, { name: body.category }, { slug: body.category }],
+    }).lean();
+    if (cat) patch.categoryId = cat._id;
+  }
+  if (body.subcategory !== undefined) {
+    const cat = await Category.findById(patch.categoryId ?? existing.categoryId).lean();
+    const sub = (cat?.subcategories ?? []).find(
+      (s) => s._id === body.subcategory || s.name === body.subcategory || s.slug === body.subcategory,
+    );
+    patch.subcategoryId = sub?._id ?? null;
+  }
+  if (body.variants !== undefined) {
+    patch.variants = body.variants.map((v) => ({
+      name: v.value,
+      sku: v.sku ?? null,
+      salePrice: (patch.salePrice ?? existing.salePrice) + (v.priceOffset ?? 0),
+      stock: v.stock ?? 0,
+      type: v.type,
+      value: v.value,
+      priceOffset: v.priceOffset ?? 0,
+    }));
+  }
+
+  Object.assign(existing, patch);
+  await existing.save();
+  await writeAudit({ req, action: "product.update", resource: "product", resourceId: id, after: patch });
+  return getById(id);
+};
+
+export const remove = async (id, req) => {
+  const doc = await Product.findById(id);
+  if (!doc) throw ApiError.notFound("NOT_FOUND", "Product not found");
+  await doc.deleteOne();
+  await writeAudit({ req, action: "product.delete", resource: "product", resourceId: id });
+  return { deleted: true };
+};
+
+export const bulkPatch = async ({ ids, patch }, req) => {
+  const dbPatch = {};
+  if (patch.featured !== undefined) dbPatch.featured = patch.featured;
+  if (patch.bestSeller !== undefined) dbPatch.bestSeller = patch.bestSeller;
+  if (patch.newArrival !== undefined) {
+    dbPatch.newArrival = patch.newArrival;
+    dbPatch.isNew = patch.newArrival;
+  }
+  if (patch.status !== undefined) dbPatch.isActive = patch.status === "Active";
+  const result = await Product.updateMany({ _id: { $in: ids } }, { $set: dbPatch });
+  await writeAudit({ req, action: "product.bulk", resource: "product", meta: { ids, patch } });
+  return { matched: result.matchedCount, modified: result.modifiedCount };
+};
+
+export const duplicate = async (id, req) => {
+  const original = await Product.findById(id).lean();
+  if (!original) throw ApiError.notFound("NOT_FOUND", "Product not found");
+  const suffix = Date.now().toString(36).slice(-4);
+  const clone = {
+    ...original,
+    _id: undefined,
+    createdAt: undefined,
+    updatedAt: undefined,
+    name: `${original.name} (Copy)`,
+    slug: `${original.slug}-copy-${suffix}`,
+    sku: original.sku ? `${original.sku}-COPY-${suffix.toUpperCase()}` : undefined,
+    isActive: false,
+    salesCount: 0,
+  };
+  try {
+    const doc = await Product.create(clone);
+    await writeAudit({ req, action: "product.duplicate", resource: "product", resourceId: doc._id, meta: { sourceId: id } });
+    return getById(doc._id);
+  } catch (e) {
+    if (e?.code === 11000) throw ApiError.conflict("CONFLICT", "Generated SKU or slug collision; retry");
+    throw e;
+  }
+};
+
+export const lowStock = async () => {
+  const docs = await Product.find({
+    $expr: { $lte: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] },
+    isActive: true,
+  })
+    .limit(200)
+    .lean();
+  return hydrate(docs);
+};
+
+export const importProducts = async (csvText, req) => {
+  // Minimal CSV import: name,brand,sku,slug,category,mrp,salePrice,stock,lowStockThreshold
+  const lines = csvText.split(/\r?\n/).filter(Boolean);
+  if (lines.length < 2) return { imported: 0, failed: 0, errors: [] };
+  const headers = lines[0].split(",").map((s) => s.trim());
+  const idx = (h) => headers.indexOf(h);
+  let imported = 0;
+  const errors = [];
+  for (let i = 1; i < lines.length; i += 1) {
+    const cols = lines[i].split(",");
+    try {
+      const body = {
+        name: cols[idx("name")],
+        brand: cols[idx("brand")],
+        sku: cols[idx("sku")],
+        slug: cols[idx("slug")] || cols[idx("name")]?.toLowerCase().replace(/\s+/g, "-"),
+        category: cols[idx("category")],
+        mrp: Number(cols[idx("mrp")]),
+        salePrice: Number(cols[idx("salePrice")]),
+        stock: Number(cols[idx("stock")] ?? 0),
+        lowStockThreshold: Number(cols[idx("lowStockThreshold")] ?? 5),
+      };
+      // eslint-disable-next-line no-await-in-loop
+      await create(body, req);
+      imported += 1;
+    } catch (e) {
+      errors.push({ row: i + 1, field: e.field, message: e.message });
+    }
+  }
+  return { imported, failed: errors.length, errors };
+};
+
+export { toAdminProduct };

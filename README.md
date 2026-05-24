@@ -68,7 +68,7 @@ Then `GET http://localhost:4000/health`.
 
 ### Dev shortcuts
 
-- If Twilio creds are not set, the OTP service returns a stub session and accepts `123456` as the OTP.
+- OTP requires real Twilio Verify credentials (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID`). There is **no** dev bypass code — if Twilio is unconfigured, send/verify-otp return `500 OTP_SERVICE_UNAVAILABLE`.
 - If Razorpay creds are not set, `placeOrder` returns a fake `order_dev_…` so the flow can be exercised end-to-end.
 - If S3 creds are not set, the avatar / presign endpoints return a stub URL (`https://example.invalid/…`).
 - Redis is opt-in (`REDIS_ENABLED=true`); rate limiting falls back to in-memory.

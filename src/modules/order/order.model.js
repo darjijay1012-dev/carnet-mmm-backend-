@@ -169,6 +169,9 @@ const orderSchema = new Schema(
     placedAt: { type: Date, default: () => new Date() },
     cancelReason: { type: String, default: null },
     cancelNotes: { type: String, default: null },
+    // Admin-panel extensions
+    internalNote: { type: String, default: null },
+    zone: { type: String, default: null, index: true },
   },
   {
     timestamps: true,

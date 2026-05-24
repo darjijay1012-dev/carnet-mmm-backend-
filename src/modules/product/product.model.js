@@ -42,6 +42,14 @@ const productSchema = new Schema(
     images: { type: [String], default: [] },
     thumbnail: { type: String, default: null },
 
+    // Admin-panel extensions
+    sku: { type: String, default: null, index: true, sparse: true },
+    featured: { type: Boolean, default: false, index: true },
+    bestSeller: { type: Boolean, default: false },
+    newArrival: { type: Boolean, default: false },
+    lowStockThreshold: { type: Number, default: 5, min: 0 },
+    lastRestockedAt: { type: Date, default: null },
+
     rating: {
       average: { type: Number, default: 0, min: 0, max: 5 },
       total: { type: Number, default: 0, min: 0 },
