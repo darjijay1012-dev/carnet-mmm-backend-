@@ -10,7 +10,7 @@ const extractBearer = (req) => {
 
 /**
  * Require a valid admin access token. Sets `req.admin` (full document, sans secrets)
- * and `req.adminAuth` (token claims). Admin tokens carry `aud: "huseni-admin"`.
+ * and `req.adminAuth` (token claims). Admin tokens carry `aud: "carnet-admin"`.
  */
 export const requireAdmin = async (req, _res, next) => {
   try {

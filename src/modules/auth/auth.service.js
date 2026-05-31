@@ -5,6 +5,11 @@ import { maskPhone } from "../../utils/phone.js";
 import { startVerification, checkVerification } from "../../services/twilio.service.js";
 import User from "../user/user.model.js";
 import RefreshToken from "./refreshToken.model.js";
+import OtpAttempt from "./otpAttempt.model.js";
+
+const MAX_OTP_ATTEMPTS = 5;
+const LOCKOUT_MS = 15 * 60 * 1000;
+const ATTEMPT_TTL_MS = 60 * 60 * 1000;
 
 const persistRefresh = async ({ jti, userId, token, expiresInSec, meta = {} }) =>
   RefreshToken.create({
@@ -28,10 +33,43 @@ export const sendOtp = async ({ phone }) => {
 };
 
 export const verifyOtp = async ({ phone, otp }, requestMeta = {}) => {
+  // Per-phone lockout: 5 failed attempts in 15 min blocks further verification
+  // until the lock expires. Tracked in OtpAttempt (TTL-cleaned automatically).
+  const existing = await OtpAttempt.findOne({ phone });
+  const now = new Date();
+  if (existing?.lockedUntil && existing.lockedUntil > now) {
+    throw new ApiError(429, "MAX_ATTEMPTS_EXCEEDED", "Too many wrong OTPs. Try again later.", {
+      details: { lockoutUntil: existing.lockedUntil.toISOString() },
+    });
+  }
+
   const result = await checkVerification(phone, otp);
   if (!result.approved) {
-    throw ApiError.badRequest("INVALID_OTP", "The OTP you entered is incorrect", { field: "otp" });
+    const attempt = existing ?? new OtpAttempt({
+      phone,
+      expiresAt: new Date(Date.now() + ATTEMPT_TTL_MS),
+    });
+    attempt.failedCount = (attempt.failedCount ?? 0) + 1;
+    attempt.lastFailedAt = now;
+    if (attempt.failedCount >= MAX_OTP_ATTEMPTS) {
+      attempt.lockedUntil = new Date(Date.now() + LOCKOUT_MS);
+      attempt.expiresAt = new Date(attempt.lockedUntil.getTime() + ATTEMPT_TTL_MS);
+    }
+    await attempt.save();
+
+    if (attempt.lockedUntil) {
+      throw new ApiError(429, "MAX_ATTEMPTS_EXCEEDED", "Too many wrong OTPs. Try again later.", {
+        details: { lockoutUntil: attempt.lockedUntil.toISOString() },
+      });
+    }
+    throw ApiError.badRequest("INVALID_OTP", "The OTP you entered is incorrect", {
+      field: "otp",
+      details: { attemptsRemaining: MAX_OTP_ATTEMPTS - attempt.failedCount },
+    });
   }
+
+  // Successful verify wipes any prior failed-attempt state for this phone.
+  if (existing) await OtpAttempt.deleteOne({ phone });
 
   let user = await User.findByPhone(phone);
   if (!user) {

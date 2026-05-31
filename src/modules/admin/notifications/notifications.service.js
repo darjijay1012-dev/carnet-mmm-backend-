@@ -1,8 +1,10 @@
 import PushNotification from "../models/pushNotification.model.js";
 import User from "../../user/user.model.js";
 import ApiError from "../../../utils/ApiError.js";
+import logger from "../../../config/logger.js";
 import { buildMeta, parsePagination } from "../admin.response.js";
 import { writeAudit } from "../models/auditLog.model.js";
+import { sendPush } from "../../../services/fcm.service.js";
 
 const buildAudienceFilter = ({ target, cities, phone }) => {
   if (target === "all") return {};
@@ -65,10 +67,39 @@ export const send = async (body, req) => {
     idempotencyKey: body.idempotencyKey ?? null,
   });
 
-  // Real implementation: dispatch via FCM (services/fcm.service.js) when scheduled time arrives.
-  // For now we optimistically mark "delivered" === totalRecipients on send.
+  // Dispatch immediately unless this is a scheduled send (those are delivered
+  // by the scheduler when their time arrives).
   if (!scheduled) {
-    doc.deliveredCount = totalRecipients;
+    const recipients = await User.find({ ...audFilter, isBlocked: false })
+      .select("pushTokens")
+      .lean();
+    const tokens = recipients
+      .flatMap((u) => (u.pushTokens ?? []).map((t) => t.token))
+      .filter(Boolean);
+
+    const result = await sendPush(tokens, {
+      title: body.title,
+      body: body.body,
+      imageUrl: body.imageUrl ?? undefined,
+      data: { deepLink: body.deepLink ?? "", notificationId: String(doc._id) },
+    });
+
+    if (result.skipped) {
+      // FCM not configured (or no device tokens) — record honest 0 delivered.
+      logger.warn(
+        { notificationId: doc._id, tokens: tokens.length },
+        "Push not delivered: FCM not configured or no device tokens.",
+      );
+      doc.deliveredCount = 0;
+      doc.status = "sent";
+    } else {
+      doc.deliveredCount = result.successCount;
+      doc.status = result.successCount === 0 && tokens.length > 0 ? "failed" : "sent";
+      logger.info(
+        { notificationId: doc._id, ...result },
+        "Admin push notification dispatched via FCM.",
+      );
+    }
     await doc.save();
   }
 

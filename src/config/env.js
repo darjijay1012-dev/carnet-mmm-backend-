@@ -17,8 +17,8 @@ const envSchema = z.object({
     .optional()
     .transform((v) => v === "true"),
 
-  JWT_ISSUER: z.string().default("husenih"),
-  JWT_AUDIENCE: z.string().default("huseni-app"),
+  JWT_ISSUER: z.string().default("carneth"),
+  JWT_AUDIENCE: z.string().default("carnet-app"),
   JWT_ACCESS_TTL: z.coerce.number().int().positive().default(900),
   JWT_REFRESH_TTL: z.coerce.number().int().positive().default(2592000),
   JWT_PRIVATE_KEY: z.string().optional(),

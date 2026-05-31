@@ -5,7 +5,7 @@
  *   node src/modules/admin/seed.admin.js
  *
  * Reads SEED_ADMIN_EMAIL, SEED_ADMIN_PASSWORD, SEED_ADMIN_NAME from env.
- * Falls back to admin@huseni.com / Huseni@123 / "Super Admin" for local dev.
+ * Falls back to admin@carnet.com / Carnet@123 / "Super Admin" for local dev.
  */
 import argon2 from "argon2";
 import { connectDatabase, disconnectDatabase } from "../../config/database.js";
@@ -16,8 +16,8 @@ import Settings, { DEFAULT_SETTINGS } from "./models/settings.model.js";
 const run = async () => {
   await connectDatabase();
 
-  const email = (process.env.SEED_ADMIN_EMAIL ?? "admin@huseni.com").toLowerCase();
-  const password = process.env.SEED_ADMIN_PASSWORD ?? "Huseni@123";
+  const email = (process.env.SEED_ADMIN_EMAIL ?? "admin@carnet.com").toLowerCase();
+  const password = process.env.SEED_ADMIN_PASSWORD ?? "Carnet@123";
   const name = process.env.SEED_ADMIN_NAME ?? "Super Admin";
 
   let existing = await AdminUser.findOne({ email, deletedAt: null });

@@ -1,5 +1,8 @@
 import ApiError from "../../utils/ApiError.js";
+import logger from "../../config/logger.js";
 import { buildCursorPage, decodeCursor } from "../../utils/pagination.js";
+import { sendPush } from "../../services/fcm.service.js";
+import User from "../user/user.model.js";
 import Notification from "./notification.model.js";
 
 const toDTO = (n) => ({
@@ -47,7 +50,7 @@ export const markAllRead = async (userId) => {
 
 /** Internal helper used by other modules to enqueue a notification. */
 export const enqueue = async ({ userId, type, title, body, deepLink, payload, iconKey, tintKey }) => {
-  return Notification.create({
+  const doc = await Notification.create({
     userId,
     type,
     title,
@@ -57,4 +60,29 @@ export const enqueue = async ({ userId, type, title, body, deepLink, payload, ic
     iconKey: iconKey ?? "bell",
     tintKey: tintKey ?? "primary",
   });
+
+  // Best-effort FCM push to the user's registered devices. Never let a push
+  // failure break the action that triggered this notification.
+  try {
+    const user = await User.findById(userId).select("pushTokens").lean();
+    const tokens = (user?.pushTokens ?? []).map((t) => t.token).filter(Boolean);
+    if (tokens.length) {
+      const res = await sendPush(tokens, {
+        title,
+        body,
+        imageUrl: payload?.imageUrl,
+        data: { type, deepLink: deepLink ?? "", notificationId: String(doc._id) },
+      });
+      if (!res.skipped) {
+        logger.info(
+          { userId, type, ...res },
+          "FCM push dispatched for user notification",
+        );
+      }
+    }
+  } catch (err) {
+    logger.error({ err, userId, type }, "Failed to dispatch FCM push for notification");
+  }
+
+  return doc;
 };

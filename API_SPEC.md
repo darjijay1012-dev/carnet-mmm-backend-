@@ -1,8 +1,8 @@
-# Huseni Hub Admin Panel — Backend API Specification
+# Carnet MMM Panel — Backend API Specification
 
 > Comprehensive backend API contract derived from a deep analysis of every page, component, type definition, and form in the admin panel. This document is the **single source of truth** for the backend team.
 
-- **Project:** Huseni Hub Admin Panel
+- **Project:** Carnet MMM Panel
 - **Frontend:** Next.js 15 (App Router) + TypeScript
 - **Total endpoints:** ~110 endpoints across 22 modules
 - **Auth model:** Session/JWT with role-based access (Super Admin, Admin, Delivery Agent)
@@ -49,8 +49,8 @@
 
 ### Base URL
 ```
-Production:  https://api.husenistore.in/v1
-Staging:     https://api-staging.husenistore.in/v1
+Production:  https://api.carnetstore.in/v1
+Staging:     https://api-staging.carnetstore.in/v1
 Local:       http://localhost:8080/v1
 ```
 
@@ -160,8 +160,8 @@ interface PaginatedResponse<T> {
 Request:
 ```json
 {
-  "email": "admin@huseni.com",
-  "password": "Huseni@123",
+  "email": "admin@carnet.com",
+  "password": "Carnet@123",
   "rememberMe": true
 }
 ```
@@ -177,7 +177,7 @@ Response 200:
     "admin": {
       "id": "AU001",
       "name": "Murtuza Valikarimwala",
-      "email": "murtuza@husenistore.in",
+      "email": "murtuza@carnetstore.in",
       "initials": "MV",
       "role": "Super Admin",
       "permissions": ["*"]
@@ -207,7 +207,7 @@ Request (verify):
 
 Request:
 ```json
-{ "email": "admin@huseni.com" }
+{ "email": "admin@carnet.com" }
 ```
 
 Response 200: `{ "success": true, "data": { "resetTokenSent": true } }`
@@ -312,7 +312,7 @@ Response:
 ### 5.1 Type — `Order`
 ```typescript
 interface Order {
-  id: string;                  // "HH-028491"
+  id: string;                  // "CN-028491"
   customer: string;
   customerPhone: string;       // "+91 98765 43210"
   customerEmail: string;
@@ -493,7 +493,7 @@ Request body (JSON):
   "featured": true,
   "bestSeller": true,
   "newArrival": false,
-  "imageUrl": "https://cdn.huseni.in/products/notebook.jpg",
+  "imageUrl": "https://cdn.carnet.in/products/notebook.jpg",
   "tags": ["notebook", "spiral", "a5"],
   "slug": "classmate-spiral-notebook-a5",
   "variants": [
@@ -886,7 +886,7 @@ Response:
 ```typescript
 interface Payment {
   id: string;                   // transaction id
-  orderId: string;              // "HH-028491"
+  orderId: string;              // "CN-028491"
   customer: string;
   amount: number;
   method: PaymentMethod;
@@ -1177,7 +1177,7 @@ Request:
 {
   "title": "🎒 Back to School Sale — 30% off!",
   "body": "Stock up on all your stationery before classes restart.",
-  "imageUrl": "https://cdn.huseni.in/banners/back2school.jpg",
+  "imageUrl": "https://cdn.carnet.in/banners/back2school.jpg",
   "deepLink": "/offers/back-to-school",
   "target": "city",
   "targetCities": ["Godhra", "Halol"],
@@ -1234,7 +1234,7 @@ Request:
 ```json
 {
   "title": "Back to School Sale",
-  "imageUrl": "https://cdn.huseni.in/banners/b1.jpg",
+  "imageUrl": "https://cdn.carnet.in/banners/b1.jpg",
   "position": "Home Hero",
   "startDate": "2026-05-15",
   "endDate": "2026-05-31",
@@ -1449,7 +1449,7 @@ Request:
 ```json
 {
   "name": "Zoya Merchant",
-  "email": "zoya@husenistore.in",
+  "email": "zoya@carnetstore.in",
   "phone": "+91 98765 11111",
   "role": "Admin",
   "permissions": ["orders:*", "products:*", "customers:read"]
@@ -1489,8 +1489,8 @@ Response:
 {
   "data": {
     "general": {
-      "storeName": "Huseni Stationery & Paper Mart",
-      "storeEmail": "support@husenistore.in",
+      "storeName": "Carnet MMM",
+      "storeEmail": "support@carnetstore.in",
       "storePhone": "+91 98765 00000",
       "storeAddress": "Godhra, Gujarat",
       "currency": "INR",
@@ -1563,7 +1563,7 @@ Response:
 ```json
 {
   "data": {
-    "url": "https://cdn.huseni.in/products/abc123.jpg",
+    "url": "https://cdn.carnet.in/products/abc123.jpg",
     "publicId": "abc123",
     "width": 800,
     "height": 800,
@@ -1626,7 +1626,7 @@ Response:
 | `POST /analytics/export` | CSV | analytics rows |
 | `POST /analytics/pdf` | PDF | formatted PDF report |
 
-All export endpoints either return the file inline (`Content-Type: text/csv`) or return `{ "downloadUrl": "https://cdn.huseni.in/exports/...csv", "expiresAt": "..." }`.
+All export endpoints either return the file inline (`Content-Type: text/csv`) or return `{ "downloadUrl": "https://cdn.carnet.in/exports/...csv", "expiresAt": "..." }`.
 
 ---
 
@@ -1947,7 +1947,7 @@ Minimum tables needed:
 - **Idempotency keys** required for: `POST /payments/:id/refund`, `POST /notifications/send`, `POST /cod/reconcile`.
 - **Permission system**: use granular scopes like `orders:read`, `orders:write`, `products:*`, `*` (super admin).
 - **Rate limiting**: per-token, per-endpoint. Stricter on `/uploads`, `/notifications/send`, `/auth/login`.
-- **CORS**: allow `https://admin.husenistore.in` (production) and `http://localhost:3000` (dev).
+- **CORS**: allow `https://admin.carnetstore.in` (production) and `http://localhost:3000` (dev).
 
 ---
 

@@ -26,8 +26,8 @@ export const newBannerId = prefixedId("bn");
 export const newSessionId = prefixedId("ve");
 export const newRequestId = prefixedId("req");
 
-/** Public-facing human-friendly order number, e.g. "HH-028491". */
+/** Public-facing human-friendly order number, e.g. "CN-028491". */
 export const newOrderNumber = () => {
   const n = Math.floor(100_000 + Math.random() * 900_000);
-  return `HH-${n}`;
+  return `CN-${n}`;
 };

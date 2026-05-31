@@ -22,8 +22,8 @@ const settingsSchema = new Schema(
 
 export const DEFAULT_SETTINGS = {
   general: {
-    storeName: "Huseni Stationery & Paper Mart",
-    storeEmail: "support@husenistore.in",
+    storeName: "Carnet MMM",
+    storeEmail: "support@carnetstore.in",
     storePhone: "+91 98765 00000",
     storeAddress: "Godhra, Gujarat",
     currency: "INR",

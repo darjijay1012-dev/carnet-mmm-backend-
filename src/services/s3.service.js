@@ -23,7 +23,9 @@ const getClient = () => {
 };
 
 const publicUrlFor = (key) =>
-  env.CDN_BASE_URL ? `${env.CDN_BASE_URL.replace(/\/$/, "")}/${key}` : `s3://${env.S3_BUCKET}/${key}`;
+  env.CDN_BASE_URL
+    ? `${env.CDN_BASE_URL.replace(/\/$/, "")}/${key}`
+    : `https://${env.S3_BUCKET}.s3.${env.AWS_REGION}.amazonaws.com/${key}`;
 
 export const uploadBuffer = async ({ key, body, contentType }) => {
   const s3 = getClient();

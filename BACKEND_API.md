@@ -1,8 +1,8 @@
-# Huseni Hub — Backend API Specification
+# Carnet — Backend API Specification
 
 **Stack (recommended):** Node.js 20 LTS · Express 4 / NestJS 10 · MongoDB Atlas / PostgreSQL 16 · Redis 7 (cache + OTP) · Firebase Admin SDK (push) · Razorpay SDK · Twilio SDK · Shiprocket REST · AWS S3 / Cloudflare R2 (uploads)
 
-**Base URL:** `https://api.husenih.com/v1`
+**Base URL:** `https://api.carnet.app/v1`
 
 **Content-Type:** `application/json` (multipart only for file uploads)
 
@@ -178,7 +178,7 @@ Used by: `ProfileSetupScreen`, `ProfileScreen`, `EditProfileScreen`.
   "pincode": "389001",
   "city": "Godhra",
   "state": "Gujarat",
-  "avatarUrl": "https://cdn.husenih.com/avatars/u_01HEX....jpg",
+  "avatarUrl": "https://cdn.carnet.app/avatars/u_01HEX....jpg",
   "stats": { "orders": 12, "wishlist": 7, "addresses": 2, "activeOrders": 2 },
   "createdAt": "2026-04-02T09:31:11.000Z"
 }
@@ -225,7 +225,7 @@ file: <jpg/png, max 4MB>
 Server: upload to S3 `users/{userId}/avatar.jpg`, update `avatarUrl`.
 
 ```json
-{ "avatarUrl": "https://cdn.husenih.com/avatars/u_01HEX....jpg" }
+{ "avatarUrl": "https://cdn.carnet.app/avatars/u_01HEX....jpg" }
 ```
 
 ---
@@ -384,10 +384,10 @@ Query: `category=school&subcategory=notebooks&q=spiral&minPrice=0&maxPrice=500&b
       "rating": 4.2,
       "reviewCount": 124,
       "images": [
-        "https://cdn.husenih.com/p/01HEX/1.jpg",
-        "https://cdn.husenih.com/p/01HEX/2.jpg"
+        "https://cdn.carnet.app/p/01HEX/1.jpg",
+        "https://cdn.carnet.app/p/01HEX/2.jpg"
       ],
-      "thumbnail": "https://cdn.husenih.com/p/01HEX/thumb.jpg",
+      "thumbnail": "https://cdn.carnet.app/p/01HEX/thumb.jpg",
       "badges": ["29% OFF", "NEW"],
       "isNew": false,
       "isOutOfStock": false,
@@ -498,7 +498,7 @@ Used by: `CartScreen`, `ProductDetailScreen` (Add to Cart sheet), `HomeScreen` (
       "name": "Classmate Spiral Notebook A5 — 200 Pages",
       "brand": "Classmate",
       "variantLabel": "Single Line · A5",
-      "thumbnail": "https://cdn.husenih.com/p/01HEX/thumb.jpg",
+      "thumbnail": "https://cdn.carnet.app/p/01HEX/thumb.jpg",
       "unitPrice": 85,
       "mrp": 120,
       "qty": 2,
@@ -664,7 +664,7 @@ Server creates `Order { status: 'pending_payment' }` and a Razorpay Order in one
 {
   "order": {
     "id": "ord_01HEX...",
-    "orderNumber": "HH-028491",
+    "orderNumber": "CN-028491",
     "status": "pending_payment",
     "items": [...],
     "subtotal": 625, "delivery": 40, "discount": 50, "total": 615,
@@ -695,7 +695,7 @@ For COD response, omit `razorpay` and return `status: "placed"`.
   "data": [
     {
       "id": "ord_01HEX...",
-      "orderNumber": "HH-028491",
+      "orderNumber": "CN-028491",
       "thumbnail": ["https://cdn.../t1.jpg", "..."],
       "items": 4,
       "total": 615,
@@ -903,9 +903,9 @@ Used by: `NotificationsScreen`, app startup (register token), home bell icon.
       "type": "order_dispatched",
       "iconKey": "box",
       "tintKey": "success",
-      "title": "Order #HH-028491 dispatched",
+      "title": "Order #CN-028491 dispatched",
       "body": "Your order has been picked up by our delivery partner.",
-      "deepLink": "/order/HH-028491/track",
+      "deepLink": "/order/CN-028491/track",
       "read": false,
       "createdAt": "2026-05-17T15:25:00Z"
     }
@@ -957,7 +957,7 @@ Used by: `BulkOrderScreen` and home "Bulk Orders" banner.
 }
 ```
 
-Server: store + email staff (`bulk@husenih.com`) + Slack webhook. Returns `{ "id": "bi_...", "status": "received" }`.
+Server: store + email staff (`bulk@carnet.app`) + Slack webhook. Returns `{ "id": "bi_...", "status": "received" }`.
 
 ### 15.2 List my inquiries
 
@@ -1010,7 +1010,7 @@ Used by: `HelpScreen`.
   "whatsapp": "+919876543210",
   "phone": "+912672123456",
   "phoneHours": "10am – 9pm",
-  "email": "help@husenih.com",
+  "email": "help@carnet.app",
   "responseSla": "Within 24h"
 }
 ```
@@ -1032,7 +1032,7 @@ Used by: `HomeScreen`, `SplashScreen`, `AboutScreen`.
   "maintenance": { "active": false, "message": null },
   "featureFlags": { "guestCheckout": false, "wishlistShare": true },
   "store": {
-    "name": "Huseni Stationery & Paper Mart",
+    "name": "Carnet MMM",
     "address": "Pinjarwad M.G. Road, Godhra – 389001",
     "phone": "+919876543210",
     "hours": "Mon – Sat · 10 AM – 9 PM",
@@ -1041,9 +1041,9 @@ Used by: `HomeScreen`, `SplashScreen`, `AboutScreen`.
     "directionsUrl": "https://maps.google.com/?q=..."
   },
   "policies": {
-    "tos": "https://husenih.com/tos",
-    "privacy": "https://husenih.com/privacy",
-    "refund": "https://husenih.com/refund"
+    "tos": "https://carnet.app/tos",
+    "privacy": "https://carnet.app/privacy",
+    "refund": "https://carnet.app/refund"
   }
 }
 ```
@@ -1081,7 +1081,7 @@ Used by: avatar, return photos, review photos, ticket attachments.
   "method": "PUT",
   "headers": { "Content-Type": "image/jpeg" },
   "fileKey": "uploads/u_01HEX/2026/05/abc.jpg",
-  "publicUrl": "https://cdn.husenih.com/uploads/u_01HEX/2026/05/abc.jpg",
+  "publicUrl": "https://cdn.carnet.app/uploads/u_01HEX/2026/05/abc.jpg",
   "expiresIn": 600
 }
 ```
@@ -1123,7 +1123,7 @@ Pushes status updates → updates `orders.timeline`, fires FCM via `notification
 ### Tokens
 
 - **Access token** — RS256 signed, 15 min TTL.
-  - `iss`: `husenih`, `aud`: `huseni-app`, `sub`: userId, `jti`, `iat`, `exp`.
+  - `iss`: `carneth`, `aud`: `carnet-app`, `sub`: userId, `jti`, `iat`, `exp`.
   - Claims: `phone`, `name`, `roles: ["user"]`.
 - **Refresh token** — RS256, 30 day TTL, stored hashed in Redis (`auth:refresh:{userId}:{jti}`). Rotated every refresh; revoked on logout.
 
@@ -1157,7 +1157,7 @@ RSA 2048 — public key served at GET /.well-known/jwks.json for any downstream 
 
 ### CORS
 
-App is mobile-only; web admin runs from `admin.husenih.com` — explicit allowlist on the API.
+App is mobile-only; web admin runs from `admin.carnet.app` — explicit allowlist on the API.
 
 ### Encryption / PII
 
@@ -1234,4 +1234,4 @@ App is mobile-only; web admin runs from `admin.husenih.com` — explicit allowli
 
 ---
 
-*Document version: 1.0 · Last updated for Huseni Hub Flutter app v1.0.0+1*
+*Document version: 1.0 · Last updated for Carnet Flutter app v1.0.0+1*

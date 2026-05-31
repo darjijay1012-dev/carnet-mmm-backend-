@@ -20,7 +20,7 @@ const appConfigSchema = new Schema(
       freeDeliveryAbove: { type: Number, default: 499 },
     },
     store: {
-      name: { type: String, default: "Huseni Stationery & Paper Mart" },
+      name: { type: String, default: "Carnet MMM" },
       address: { type: String, default: "Pinjarwad M.G. Road, Godhra – 389001" },
       phone: { type: String, default: "+919876543210" },
       hours: { type: String, default: "Mon – Sat · 10 AM – 9 PM" },
@@ -29,9 +29,9 @@ const appConfigSchema = new Schema(
       directionsUrl: { type: String, default: "https://maps.google.com/?q=22.7757,73.6196" },
     },
     policies: {
-      tos: { type: String, default: "https://husenih.com/tos" },
-      privacy: { type: String, default: "https://husenih.com/privacy" },
-      refund: { type: String, default: "https://husenih.com/refund" },
+      tos: { type: String, default: "https://carnet.app/tos" },
+      privacy: { type: String, default: "https://carnet.app/privacy" },
+      refund: { type: String, default: "https://carnet.app/refund" },
     },
   },
   { timestamps: true, versionKey: false },

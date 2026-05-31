@@ -77,7 +77,7 @@ export const channels = asyncHandler(async (_req, res) => {
     whatsapp: "+919876543210",
     phone: "+912672123456",
     phoneHours: "10am – 9pm",
-    email: "help@husenih.com",
+    email: "help@carnet.app",
     responseSla: "Within 24h",
   });
 });

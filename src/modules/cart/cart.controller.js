@@ -22,3 +22,8 @@ export const applyCoupon = asyncHandler(async (req, res) =>
 export const removeCoupon = asyncHandler(async (req, res) =>
   ok(res, await svc.removeCoupon(req.user.id)),
 );
+
+export const merge = asyncHandler(async (req, res) => {
+  const { cart, dropped } = await svc.mergeGuestCart(req.user.id, req.body.items ?? []);
+  return ok(res, { ...cart, dropped });
+});

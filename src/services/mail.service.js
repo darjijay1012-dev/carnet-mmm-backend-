@@ -26,7 +26,7 @@ export const sendMail = async ({ to, subject, text, html }) => {
   }
   try {
     await t.sendMail({
-      from: env.MAIL_FROM ?? "no-reply@husenih.com",
+      from: env.MAIL_FROM ?? "no-reply@carnet.app",
       to,
       subject,
       text,

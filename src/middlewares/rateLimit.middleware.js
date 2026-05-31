@@ -33,16 +33,19 @@ export const buildLimiter = ({ windowMs, limit, keyGenerator, name }) =>
   });
 
 // Per-endpoint presets (mirrors BACKEND_API.md §20)
+// send-otp: 3 sends per phone per 15 minutes (guest-first auth spec, Rule 5).
 export const sendOtpLimiter = buildLimiter({
-  windowMs: 60 * 60 * 1000,
-  limit: 5,
+  windowMs: 15 * 60 * 1000,
+  limit: 3,
   keyGenerator: (req) => `otp-send:${req.body?.phone ?? req.ip}`,
   name: "otp-send",
 });
 
+// verify-otp request-level cap (the per-phone 5-attempt lockout is enforced by
+// OtpAttempt in the service layer; this limiter just blocks brute IP spam).
 export const verifyOtpLimiter = buildLimiter({
-  windowMs: 60 * 60 * 1000,
-  limit: 10,
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
   keyGenerator: (req) => `otp-verify:${req.body?.phone ?? req.ip}`,
   name: "otp-verify",
 });

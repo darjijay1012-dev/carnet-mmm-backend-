@@ -1,7 +1,13 @@
+import mongoose from "mongoose";
 import ApiError from "../../utils/ApiError.js";
 import Product from "../product/product.model.js";
 import { evaluateCoupon } from "../coupon/coupon.service.js";
 import Cart from "./cart.model.js";
+
+// `sanitizeFilter: true` (config/database.js) wraps raw operator objects like
+// `{ $in: [...] }` in `$eq`, which breaks an `_id` lookup. mongoose.trusted()
+// marks the operator as safe so the $in query runs as intended.
+const idIn = (ids) => mongoose.trusted({ $in: ids });
 
 const DELIVERY_FEE = 40;
 const FREE_DELIVERY_AT = 500;
@@ -73,7 +79,7 @@ const buildSummary = async (lines, appliedCouponCode, userId) => {
 const hydrate = async (cart) => {
   const ids = cart.items.map((i) => i.productId);
   const products = ids.length
-    ? await Product.find({ _id: { $in: ids } }).lean()
+    ? await Product.find({ _id: idIn(ids) }).lean()
     : [];
   const byId = Object.fromEntries(products.map((p) => [p._id, p]));
   const lines = cart.items.map((i) => byId[i.productId] ? buildLine(byId[i.productId], i) : null).filter(Boolean);
@@ -160,6 +166,68 @@ export const removeCoupon = async (userId) => {
   cart.appliedCouponCode = null;
   await cart.save();
   return hydrate(cart);
+};
+
+/**
+ * Merge a list of guest-cart items (from the device) into the user's server cart.
+ * Strategy per the guest-first auth spec (Rule 3): take the higher quantity when
+ * the same productId+variantId is already in the server cart; otherwise add new
+ * lines, clamped to the stock available at merge time. Out-of-stock or deleted
+ * products are silently dropped (returned to the caller for diagnostics).
+ */
+export const mergeGuestCart = async (userId, guestItems = []) => {
+  const dropped = [];
+  if (!Array.isArray(guestItems) || guestItems.length === 0) {
+    return { cart: await getCart(userId), dropped };
+  }
+
+  // Look up every distinct productId in one shot.
+  const productIds = [...new Set(guestItems.map((i) => i.productId).filter(Boolean))];
+  const products = productIds.length
+    ? await Product.find({ _id: idIn(productIds), isActive: true }).lean()
+    : [];
+  const productById = Object.fromEntries(products.map((p) => [p._id, p]));
+
+  const cart = await getOrCreateCart(userId);
+
+  for (const guestItem of guestItems) {
+    const product = productById[guestItem.productId];
+    if (!product) {
+      dropped.push({ productId: guestItem.productId, reason: "PRODUCT_NOT_FOUND" });
+      continue;
+    }
+
+    const variantId = guestItem.variantId ?? null;
+    if (variantId && !product.variants?.some((v) => v._id === variantId)) {
+      dropped.push({ productId: guestItem.productId, variantId, reason: "VARIANT_NOT_FOUND" });
+      continue;
+    }
+
+    const variant = product.variants?.find((v) => v._id === variantId);
+    const stock = variant?.stock ?? product.stock;
+    if (stock <= 0) {
+      dropped.push({ productId: guestItem.productId, variantId, reason: "OUT_OF_STOCK" });
+      continue;
+    }
+
+    const guestQty = Math.max(1, Math.min(99, Number(guestItem.qty) || 1));
+    const existing = cart.items.find(
+      (i) => i.productId === guestItem.productId && i.variantId === variantId,
+    );
+
+    if (existing) {
+      existing.qty = Math.min(stock, Math.max(existing.qty, guestQty));
+    } else {
+      cart.items.push({
+        productId: guestItem.productId,
+        variantId,
+        qty: Math.min(stock, guestQty),
+      });
+    }
+  }
+
+  await cart.save();
+  return { cart: await hydrate(cart), dropped };
 };
 
 export { hydrate as hydrateCart, getOrCreateCart };

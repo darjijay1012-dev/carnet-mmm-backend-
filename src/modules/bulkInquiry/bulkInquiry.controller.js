@@ -20,7 +20,7 @@ export const submit = asyncHandler(async (req, res) => {
     ],
   );
   sendMail({
-    to: "bulk@husenih.com",
+    to: "bulk@carnet.app",
     subject: `Bulk inquiry — ${doc.name}`,
     text: `Name: ${doc.name}\nInstitution: ${doc.institution ?? "—"}\nQuantity: ${doc.quantity ?? "—"}\nNeeded by: ${doc.requiredBy ?? "—"}\nPhone: ${doc.phone}\n\nDetails:\n${doc.productsNeeded}`,
   });

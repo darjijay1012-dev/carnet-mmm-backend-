@@ -1,8 +1,19 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import ApiError from "../../../utils/ApiError.js";
-import { deleteObject, uploadBuffer } from "../../../services/s3.service.js";
+import { deleteObject, presignPut, uploadBuffer } from "../../../services/s3.service.js";
 import { writeAudit } from "../models/auditLog.model.js";
+
+const ALLOWED_EXTS = new Set(["jpg", "jpeg", "png", "webp"]);
+
+// products/<productId>/<timestamp>-<sanitized-name>.<ext>
+const sanitizeName = (name) =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9.\-_]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 80) || "image";
 
 const VALID_PURPOSES = new Set([
   "product-image",
@@ -58,4 +69,48 @@ export const remove = async (publicId, req) => {
   }
   await writeAudit({ req, action: "upload.delete", resource: "upload", resourceId: publicId });
   return { deleted: removed };
+};
+
+// Mint a short-lived pre-signed PUT URL so the admin browser can upload a product
+// image directly to S3. Returns { uploadUrl, publicUrl } — the file never touches
+// the backend.
+export const presign = async ({ fileName, fileType, productId }, req) => {
+  if (!fileType?.startsWith("image/")) {
+    throw ApiError.badRequest("VALIDATION_ERROR", "fileType must be an image/* MIME type", {
+      field: "fileType",
+    });
+  }
+  const ext = path.extname(fileName).slice(1).toLowerCase();
+  if (!ALLOWED_EXTS.has(ext)) {
+    throw ApiError.badRequest(
+      "VALIDATION_ERROR",
+      `file extension must be one of ${[...ALLOWED_EXTS].join(", ")}`,
+      { field: "fileName" },
+    );
+  }
+  const key = `products/${productId}/${Date.now()}-${sanitizeName(fileName)}`;
+  const result = await presignPut({ key, contentType: fileType, expiresIn: 300 });
+  await writeAudit({
+    req,
+    action: "upload.presign",
+    resource: "upload",
+    resourceId: key,
+    meta: { productId, fileType },
+  });
+  return { uploadUrl: result.uploadUrl, publicUrl: result.publicUrl };
+};
+
+// Delete an object given its public URL (CDN or direct S3). The S3 key is the URL
+// path minus the leading slash.
+export const removeByUrl = async (imageUrl, req) => {
+  let key;
+  try {
+    key = decodeURIComponent(new URL(imageUrl).pathname.replace(/^\/+/, ""));
+  } catch {
+    throw ApiError.badRequest("VALIDATION_ERROR", "imageUrl is not a valid URL", { field: "imageUrl" });
+  }
+  if (!key) throw ApiError.badRequest("VALIDATION_ERROR", "could not parse S3 key from imageUrl", { field: "imageUrl" });
+  await deleteObject(key);
+  await writeAudit({ req, action: "upload.delete", resource: "upload", resourceId: key });
+  return { deleted: true, key };
 };

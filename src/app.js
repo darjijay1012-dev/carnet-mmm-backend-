@@ -71,7 +71,7 @@ app.use(clientHeaders);
 
 // health
 app.get("/health", (_req, res) => res.json({ status: "ok", env: env.NODE_ENV, uptime: process.uptime() }));
-app.get("/", (_req, res) => res.json({ name: "Huseni Hub API", version: "1.0.0" }));
+app.get("/", (_req, res) => res.json({ name: "Carnet API", version: "1.0.0" }));
 
 // versioned API
 app.use(env.API_PREFIX, defaultUserLimiter, apiRoutes);

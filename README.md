@@ -1,4 +1,4 @@
-# Huseni Hub — Backend API
+# Carnet — Backend API
 
 Node.js + Express 5 + MongoDB (Mongoose 8) implementation of `BACKEND_API.md`.
 

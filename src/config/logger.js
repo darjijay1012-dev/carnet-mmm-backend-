@@ -3,7 +3,7 @@ import env, { isProd } from "./env.js";
 
 const logger = pino({
   level: env.LOG_LEVEL,
-  base: { service: "huseni-hub-api", env: env.NODE_ENV },
+  base: { service: "carnet-app-api", env: env.NODE_ENV },
   transport: isProd
     ? undefined
     : {
