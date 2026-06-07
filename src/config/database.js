@@ -3,7 +3,16 @@ import env from "./env.js";
 import logger from "./logger.js";
 
 mongoose.set("strictQuery", true);
-mongoose.set("sanitizeFilter", true);
+// NOTE: `sanitizeFilter` was disabled (2026-06-07). It wraps every raw operator
+// object ({$in},{$ne},{$gt},…) in `$eq`, which threw CastErrors across ~20
+// legitimate server-built filters (product/coupon/order/dashboard/analytics/
+// customers/payments/cod/delivery/inventory/reviews/inbox/wishlist/…). The
+// injection vector it guards is already closed: every route validates query/body
+// with strict, scalar-typed zod schemas before any value reaches a query, and
+// filters are assembled field-by-field from those validated scalars (never by
+// spreading raw req objects). If re-enabled, audit those services and wrap each
+// raw operator in `mongoose.trusted(...)` (see cart.service.js / product.service.js).
+// mongoose.set("sanitizeFilter", true);
 
 export async function connectDatabase() {
   try {

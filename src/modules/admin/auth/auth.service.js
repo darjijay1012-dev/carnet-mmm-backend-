@@ -61,11 +61,14 @@ export const login = async ({ email, password, rememberMe }, meta = {}) => {
   });
 
   return {
-    token: tokens.accessToken,
-    refreshToken: tokens.refreshToken,
-    expiresIn: tokens.accessExpiresIn,
+    user: adminPublic(admin),
+    tokens: {
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      accessExpiresIn: tokens.accessExpiresIn,
+      refreshExpiresIn: tokens.refreshExpiresIn,
+    },
     rememberMe: Boolean(rememberMe),
-    admin: adminPublic(admin),
   };
 };
 
@@ -107,9 +110,10 @@ export const refresh = async ({ refreshToken: presented }, meta = {}) => {
   });
 
   return {
-    token: tokens.accessToken,
+    accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken,
-    expiresIn: tokens.accessExpiresIn,
+    accessExpiresIn: tokens.accessExpiresIn,
+    refreshExpiresIn: tokens.refreshExpiresIn,
   };
 };
 
@@ -130,7 +134,7 @@ export const logout = async ({ adminId, refreshToken: presented }) => {
 export const me = async (adminId) => {
   const admin = await AdminUser.findById(adminId);
   if (!admin) throw ApiError.notFound("NOT_FOUND", "Admin not found");
-  return { admin: adminPublic(admin) };
+  return adminPublic(admin);
 };
 
 export const forgotPassword = async ({ email }) => {

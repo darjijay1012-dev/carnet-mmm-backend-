@@ -73,8 +73,9 @@ export const RETURN_STATUS_FROM_DB = {
   refunded: "Completed",
 };
 
-export const initials = (name = "") =>
-  name
+export const initials = (name) =>
+  // `name` is nullable for phone-only signups; default param doesn't catch null.
+  String(name ?? "")
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)

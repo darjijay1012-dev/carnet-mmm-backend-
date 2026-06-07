@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import env from "../../config/env.js";
 import ApiError from "../../utils/ApiError.js";
+import { withOptionalTransaction } from "../../utils/tx.js";
 import { buildCursorPage, decodeCursor } from "../../utils/pagination.js";
 import Address from "../address/address.model.js";
 import Product from "../product/product.model.js";
@@ -134,12 +135,10 @@ export const quote = async (userId, { addressId, couponCode }) => {
 };
 
 export const placeOrder = async (userId, { addressId, couponCode, payment }, requestMeta = {}) => {
-  const session = await mongoose.startSession();
-  try {
-    let resultOrder;
-    let rzpOrder = null;
+  let resultOrder;
+  let rzpOrder = null;
 
-    await session.withTransaction(async () => {
+  await withOptionalTransaction(async (session) => {
       const [address, cartDoc] = await Promise.all([
         Address.findOne({ _id: addressId, userId, isDeleted: false }).session(session),
         Cart.findOne({ userId }).session(session),
@@ -148,7 +147,7 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
       if (!cartDoc || !cartDoc.items.length) throw ApiError.badRequest("CART_EMPTY", "Cart is empty");
 
       const ids = cartDoc.items.map((i) => i.productId);
-      const products = await Product.find({ _id: { $in: ids }, isActive: true }).session(session);
+      const products = await Product.find({ _id: mongoose.trusted({ $in: ids }), isActive: true }).session(session);
       const byId = Object.fromEntries(products.map((p) => [p._id, p]));
 
       const items = [];
@@ -278,16 +277,13 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
       };
     }
     return response;
-  } finally {
-    session.endSession();
-  }
 };
 
 export const listOrders = async (userId, query) => {
   const filter = { userId };
   switch (query.status) {
     case "active":
-      filter.status = { $in: ACTIVE_STATUSES.concat("pending_payment") };
+      filter.status = mongoose.trusted({ $in: ACTIVE_STATUSES.concat("pending_payment") });
       break;
     case "delivered":
       filter.status = "delivered";
@@ -303,7 +299,7 @@ export const listOrders = async (userId, query) => {
   }
   const cursor = decodeCursor(query.cursor);
   if (cursor?.placedAt) {
-    filter.placedAt = { $lt: new Date(cursor.placedAt) };
+    filter.placedAt = mongoose.trusted({ $lt: new Date(cursor.placedAt) });
   }
 
   const docs = await Order.find(filter).sort({ placedAt: -1 }).limit(query.limit + 1).lean();

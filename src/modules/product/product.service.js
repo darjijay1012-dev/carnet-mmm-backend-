@@ -1,9 +1,15 @@
+import mongoose from "mongoose";
 import ApiError from "../../utils/ApiError.js";
 import {
   buildCursorPage,
   decodeCursor,
   encodeCursor,
 } from "../../utils/pagination.js";
+
+// Global `sanitizeFilter: true` (config/database.js) wraps raw operator objects
+// in `$eq`, which breaks server-built queries. These filters are constructed
+// from zod-validated scalars (never raw user JSON), so mark them trusted.
+const trusted = (op) => mongoose.trusted(op);
 import Product from "./product.model.js";
 import Category from "../category/category.model.js";
 
@@ -53,15 +59,16 @@ const buildFilter = (q) => {
   const filter = { isActive: true };
   if (q.category) filter.categoryId = q.category;
   if (q.subcategory) filter.subcategoryId = q.subcategory;
-  if (q.brand?.length) filter.brand = { $in: q.brand };
-  if (q.tags?.length) filter.tags = { $in: q.tags };
+  if (q.brand?.length) filter.brand = trusted({ $in: q.brand });
+  if (q.tags?.length) filter.tags = trusted({ $in: q.tags });
   if (q.collection) filter.collections = q.collection;
   if (q.minPrice != null || q.maxPrice != null) {
-    filter.salePrice = {};
-    if (q.minPrice != null) filter.salePrice.$gte = q.minPrice;
-    if (q.maxPrice != null) filter.salePrice.$lte = q.maxPrice;
+    const range = {};
+    if (q.minPrice != null) range.$gte = q.minPrice;
+    if (q.maxPrice != null) range.$lte = q.maxPrice;
+    filter.salePrice = trusted(range);
   }
-  if (q.rating) filter["rating.average"] = { $gte: q.rating };
+  if (q.rating) filter["rating.average"] = trusted({ $gte: q.rating });
   if (q.q) filter.$text = { $search: q.q };
   return filter;
 };
@@ -109,7 +116,7 @@ const buildFacets = async (baseFilter) => {
 export const listProducts = async (q) => {
   const filter = buildFilter(q);
   const cursor = decodeCursor(q.cursor);
-  if (cursor?._id) filter._id = { $gt: cursor._id };
+  if (cursor?._id) filter._id = trusted({ $gt: cursor._id });
 
   const sort = q.q ? { score: { $meta: "textScore" }, _id: 1 } : sortStage(q.sort);
   const projection = q.q ? { score: { $meta: "textScore" } } : undefined;
@@ -155,10 +162,10 @@ export const getProduct = async (id) => {
   }
 
   const related = p.relatedProductIds?.length
-    ? await Product.find({ _id: { $in: p.relatedProductIds }, isActive: true }).limit(8).lean()
+    ? await Product.find({ _id: trusted({ $in: p.relatedProductIds }), isActive: true }).limit(8).lean()
     : await Product.find({
         categoryId: p.categoryId,
-        _id: { $ne: p._id },
+        _id: trusted({ $ne: p._id }),
         isActive: true,
       })
         .sort({ salesCount: -1 })
@@ -182,7 +189,7 @@ export const getRelated = async (id) => {
   if (!p) throw ApiError.notFound("PRODUCT_NOT_FOUND");
   const related = await Product.find({
     categoryId: p.categoryId,
-    _id: { $ne: p._id },
+    _id: trusted({ $ne: p._id }),
     isActive: true,
   })
     .sort({ salesCount: -1 })

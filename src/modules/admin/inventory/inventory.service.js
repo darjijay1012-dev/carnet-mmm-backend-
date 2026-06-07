@@ -1,26 +1,43 @@
 import Product from "../../product/product.model.js";
+import Category from "../../category/category.model.js";
 import ApiError from "../../../utils/ApiError.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import InventoryMovement from "../models/inventoryMovement.model.js";
 import { writeAudit } from "../models/auditLog.model.js";
 import { toAdminProduct as serviceToAdminProduct } from "../products/products.service.js";
 
-// Lightweight projection (no category hydration) — inventory page only needs core stock fields.
-const toRow = (p) => ({
+// `productId` is the row key + the id used for stock-edit PATCHes (InventoryRow
+// contract); `category` must be the name, not the raw id.
+const statusOf = (p) => {
+  if (!p.isActive) return "Draft";
+  if ((p.stock ?? 0) <= 0) return "Out of Stock";
+  if ((p.stock ?? 0) <= (p.lowStockThreshold ?? 5)) return "Low Stock";
+  return "In Stock";
+};
+
+const toRow = (p, categoryName) => ({
+  productId: p._id,
   id: p._id,
   name: p.name,
   brand: p.brand,
   sku: p.sku ?? null,
-  category: p.categoryId,
+  category: categoryName ?? null,
   mrp: p.mrp,
   salePrice: p.salePrice,
   stock: p.stock ?? 0,
   lowStockThreshold: p.lowStockThreshold ?? 5,
   imageUrl: p.thumbnail ?? p.images?.[0] ?? null,
-  status: !p.isActive ? "Draft" : (p.stock ?? 0) <= 0 ? "Out of Stock" : "Active",
+  status: statusOf(p),
   lastRestocked: p.lastRestockedAt ?? p.updatedAt,
   salesCount: p.salesCount ?? 0,
 });
+
+const hydrateRows = async (docs) => {
+  const catIds = [...new Set(docs.map((d) => d.categoryId).filter(Boolean))];
+  const cats = catIds.length ? await Category.find({ _id: { $in: catIds } }).lean() : [];
+  const nameById = new Map(cats.map((c) => [c._id, c.name]));
+  return docs.map((d) => toRow(d, nameById.get(d.categoryId)));
+};
 
 export const list = async (q) => {
   const { page, limit, skip } = parsePagination(q);
@@ -29,25 +46,31 @@ export const list = async (q) => {
     { stock: "stock", name: "name", sales: "salesCount" },
     { stock: 1 },
   );
+  // The page sends `status`; tolerate the older `tab` param too.
+  const statusFilter = q.status ?? q.tab;
   const filter = {};
-  if (q.tab === "Low Stock") {
+  if (statusFilter === "Low Stock") {
     filter.isActive = true;
+    filter.stock = { $gt: 0 };
     filter.$expr = { $lte: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] };
-  } else if (q.tab === "Out of Stock") {
+  } else if (statusFilter === "Out of Stock") {
     filter.stock = { $lte: 0 };
-  } else if (q.tab === "Best Sellers") {
+  } else if (statusFilter === "In Stock") {
+    filter.isActive = true;
+    filter.$expr = { $gt: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] };
+  } else if (statusFilter === "Best Sellers") {
     filter.isActive = true;
   }
   if (q.search) {
     const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     filter.$or = [{ name: r }, { brand: r }, { sku: r }];
   }
-  const finalSort = q.tab === "Best Sellers" ? { salesCount: -1 } : sort;
+  const finalSort = statusFilter === "Best Sellers" ? { salesCount: -1 } : sort;
   const [docs, total] = await Promise.all([
     Product.find(filter).sort(finalSort).skip(skip).limit(limit).lean(),
     Product.countDocuments(filter),
   ]);
-  return { data: docs.map(toRow), meta: buildMeta(page, limit, total) };
+  return { data: await hydrateRows(docs), meta: buildMeta(page, limit, total) };
 };
 
 export const summary = async () => {

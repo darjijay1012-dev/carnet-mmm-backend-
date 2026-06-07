@@ -28,6 +28,12 @@ const envSchema = z.object({
   TWILIO_ACCOUNT_SID: z.string().optional(),
   TWILIO_AUTH_TOKEN: z.string().optional(),
   TWILIO_VERIFY_SERVICE_SID: z.string().optional(),
+  // Demo/dev only: accept a fixed OTP (123456) and skip Twilio entirely.
+  // Ignored when NODE_ENV=production. Never enable in prod.
+  DEV_OTP_BYPASS: z
+    .string()
+    .optional()
+    .transform((v) => v === "true"),
 
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),

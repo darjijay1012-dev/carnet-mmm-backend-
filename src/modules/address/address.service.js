@@ -1,5 +1,5 @@
-import mongoose from "mongoose";
 import ApiError from "../../utils/ApiError.js";
+import { withOptionalTransaction } from "../../utils/tx.js";
 import { reverseGeocode as reverseGeocodeRemote } from "../../services/geocode.service.js";
 import { lookupPincode } from "../../services/pincode.service.js";
 import Address from "./address.model.js";
@@ -19,24 +19,17 @@ export const listAddresses = async (userId) => {
   return docs.map((d) => decorate({ ...d, id: d._id, _id: undefined }));
 };
 
-export const createAddress = async (userId, payload) => {
-  const session = await mongoose.startSession();
-  try {
-    let doc;
-    await session.withTransaction(async () => {
-      if (payload.isDefault) {
-        await Address.updateMany({ userId, isDefault: true }, { $set: { isDefault: false } }, { session });
-      } else {
-        const count = await Address.countDocuments({ userId, isDeleted: false }).session(session);
-        if (count === 0) payload.isDefault = true;
-      }
-      [doc] = await Address.create([{ ...payload, userId }], { session });
-    });
+export const createAddress = async (userId, payload) =>
+  withOptionalTransaction(async (session) => {
+    if (payload.isDefault) {
+      await Address.updateMany({ userId, isDefault: true }, { $set: { isDefault: false } }, { session });
+    } else {
+      const count = await Address.countDocuments({ userId, isDeleted: false }).session(session);
+      if (count === 0) payload.isDefault = true;
+    }
+    const [doc] = await Address.create([{ ...payload, userId }], { session });
     return decorate(doc.toJSON());
-  } finally {
-    session.endSession();
-  }
-};
+  });
 
 export const updateAddress = async (userId, id, payload) => {
   const doc = await Address.findOne({ _id: id, userId, isDeleted: false });

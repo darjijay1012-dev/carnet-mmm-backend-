@@ -144,8 +144,9 @@ export const topProducts = async ({ period = "30D", limit = 10 }) => {
     .slice(0, Number(limit) || 10)
     .map((r, i) => ({
       rank: i + 1,
+      productId: r._id, // consumers key list rows by this (TopProductRow contract)
       name: r.name,
-      units: r.units,
+      unitsSold: r.units, // frontend reads `unitsSold`, not `units`
       revenue: r.revenue,
       growth: pct(r.revenue, prevById.get(r._id) ?? 0),
     }));

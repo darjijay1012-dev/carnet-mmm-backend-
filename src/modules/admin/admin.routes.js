@@ -1,4 +1,5 @@
 import { Router } from "express";
+import ApiError from "../../utils/ApiError.js";
 import authRoutes from "./auth/auth.routes.js";
 import dashboardRoutes from "./dashboard/dashboard.routes.js";
 import ordersRoutes from "./orders/orders.routes.js";
@@ -46,12 +47,10 @@ router.use("/admin-users", adminUsersRoutes);
 router.use("/settings", settingsRoutes);
 router.use("/uploads", uploadsRoutes);
 
-// 404 fallback inside admin namespace
+// 404 fallback inside admin namespace. Must be an ApiError so adminErrorHandler
+// recognises it as a 404 — a plain Error falls through to a misleading 500.
 router.use((req, _res, next) => {
-  const err = new Error(`Admin endpoint not found: ${req.method} ${req.originalUrl}`);
-  err.statusCode = 404;
-  err.code = "NOT_FOUND";
-  next(err);
+  next(ApiError.notFound("NOT_FOUND", `Admin endpoint not found: ${req.method} ${req.originalUrl}`));
 });
 
 router.use(adminErrorHandler);

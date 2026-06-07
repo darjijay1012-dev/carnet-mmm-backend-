@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import Order from "../../order/order.model.js";
 import Product from "../../product/product.model.js";
 import Category from "../../category/category.model.js";
@@ -106,7 +107,7 @@ export const categoryOrders = async () => {
 
   const categoryIds = rows.map((r) => r._id).filter(Boolean);
   const cats = categoryIds.length
-    ? await Category.find({ _id: { $in: categoryIds } }).lean()
+    ? await Category.find({ _id: mongoose.trusted({ $in: categoryIds }) }).lean()
     : [];
   const nameById = new Map(cats.map((c) => [c._id, c.name]));
 

@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import Product from "../../product/product.model.js";
 import Category from "../../category/category.model.js";
 import ApiError from "../../../utils/ApiError.js";
@@ -39,7 +40,7 @@ const toAdminProduct = (p, categoryName, subcategoryName) => ({
 
 const hydrate = async (docs) => {
   const catIds = [...new Set(docs.map((d) => d.categoryId).filter(Boolean))];
-  const cats = catIds.length ? await Category.find({ _id: { $in: catIds } }).lean() : [];
+  const cats = catIds.length ? await Category.find({ _id: mongoose.trusted({ $in: catIds }) }).lean() : [];
   const byId = new Map(cats.map((c) => [c._id, c]));
   return docs.map((d) => {
     const c = byId.get(d.categoryId);
@@ -66,10 +67,10 @@ export const list = async (q) => {
     if (q.status === "Draft") filter.isActive = false;
     else if (q.status === "Out of Stock") {
       filter.isActive = true;
-      filter.stock = { $lte: 0 };
+      filter.stock = mongoose.trusted({ $lte: 0 });
     } else {
       filter.isActive = true;
-      filter.stock = { $gt: 0 };
+      filter.stock = mongoose.trusted({ $gt: 0 });
     }
   }
   if (q.featured !== undefined) filter.featured = q.featured;
@@ -223,7 +224,7 @@ export const bulkPatch = async ({ ids, patch }, req) => {
     dbPatch.isNew = patch.newArrival;
   }
   if (patch.status !== undefined) dbPatch.isActive = patch.status === "Active";
-  const result = await Product.updateMany({ _id: { $in: ids } }, { $set: dbPatch });
+  const result = await Product.updateMany({ _id: mongoose.trusted({ $in: ids }) }, { $set: dbPatch });
   await writeAudit({ req, action: "product.bulk", resource: "product", meta: { ids, patch } });
   return { matched: result.matchedCount, modified: result.modifiedCount };
 };

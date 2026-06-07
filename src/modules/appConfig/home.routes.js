@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { Router } from "express";
 import asyncHandler from "../../utils/asyncHandler.js";
 import { ok } from "../../utils/ApiResponse.js";
@@ -19,9 +20,10 @@ router.get(
   "/banners",
   asyncHandler(async (_req, res) => {
     const now = new Date();
+    // sanitizeFilter wraps the inner `{ $gt }` in `$eq` (CastError); mark trusted.
     const active = {
       isActive: true,
-      $or: [{ endsAt: null }, { endsAt: { $gt: now } }],
+      $or: [{ endsAt: null }, { endsAt: mongoose.trusted({ $gt: now }) }],
     };
     const [hero, promo] = await Promise.all([
       Banner.find({ ...active, placement: "home_hero" }).sort({ sortOrder: 1, createdAt: -1 }).lean(),

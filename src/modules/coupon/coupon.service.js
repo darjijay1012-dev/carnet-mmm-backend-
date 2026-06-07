@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import ApiError from "../../utils/ApiError.js";
 import Coupon, { CouponUsage } from "./coupon.model.js";
 
@@ -49,7 +50,7 @@ export const evaluateCoupon = async ({ code, userId, subtotal, productIds = [], 
 };
 
 export const listAvailable = async ({ userId, subtotal = 0, productIds = [], categoryIds = [] }) => {
-  const coupons = await Coupon.find({ isActive: true, expiresAt: { $gt: new Date() } })
+  const coupons = await Coupon.find({ isActive: true, expiresAt: mongoose.trusted({ $gt: new Date() }) })
     .sort({ expiresAt: 1 })
     .lean();
 
