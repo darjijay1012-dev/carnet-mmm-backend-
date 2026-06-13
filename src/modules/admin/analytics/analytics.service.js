@@ -211,6 +211,9 @@ export const customerAcquisition = async ({ period = "30D" }) => {
     out.push({
       date: d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
       newCustomers: map.get(d.toISOString().slice(0, 10)) ?? 0,
+      // Per-day returning-customer counts aren't tracked here; the dedicated
+      // new-vs-returning endpoint computes that. Keep the field for contract parity.
+      returningCustomers: 0,
     });
   }
   return out;
