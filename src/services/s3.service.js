@@ -20,6 +20,10 @@ const getClient = () => {
     },
     // R2 and other S3-compatible providers need a custom endpoint + path-style URLs.
     ...(env.S3_ENDPOINT ? { endpoint: env.S3_ENDPOINT, forcePathStyle: true } : {}),
+    // Newer SDK versions add an x-amz-checksum-* param to presigned URLs by
+    // default, which the browser's raw PUT won't satisfy and breaks the
+    // signature. Only compute checksums when a request explicitly needs one.
+    requestChecksumCalculation: "WHEN_REQUIRED",
   });
   return client;
 };
