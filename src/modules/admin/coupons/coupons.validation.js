@@ -11,18 +11,19 @@ export const listSchema = z
 
 export const createSchema = z.object({
   code: z.string().trim().min(2).max(40),
-  discountType: z.enum(["percentage", "flat"]),
-  discountValue: z.number().positive(),
+  title: z.string().trim().optional(),
+  description: z.string().optional(),
+  type: z.enum(["percentage", "flat", "freeship"]),
+  value: z.number().min(0),
   minOrderValue: z.number().min(0).default(0),
   maxDiscount: z.number().nullable().optional(),
   usageLimit: z.number().int().positive().nullable().optional(),
-  expiry: z.string(),
+  perUserLimit: z.number().int().positive().nullable().optional(),
+  startsAt: z.string().optional(),
+  expiresAt: z.string(),
   active: z.boolean().default(true),
-  scope: z.enum(["all", "categories", "products"]).default("all"),
-  categories: z.array(z.string()).optional(),
-  products: z.array(z.string()).optional(),
-  title: z.string().trim().optional(),
-  description: z.string().optional(),
+  applicableCategories: z.array(z.string()).optional(),
+  applicableProducts: z.array(z.string()).optional(),
 });
 
 export const updateSchema = createSchema.partial();

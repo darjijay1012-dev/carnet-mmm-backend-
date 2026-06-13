@@ -8,6 +8,7 @@ const computeDiscount = (coupon, subtotal) => {
     if (coupon.maxDiscount != null) d = Math.min(d, coupon.maxDiscount);
     return d;
   }
+  if (coupon.type === "freeship") return 0;
   return Math.min(coupon.value, subtotal);
 };
 

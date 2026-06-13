@@ -4,31 +4,34 @@ import ApiError from "../../../utils/ApiError.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import { writeAudit } from "../models/auditLog.model.js";
 
-const TYPE_FROM = { percent: "percentage", flat: "flat" };
-const TYPE_TO = { percentage: "percent", flat: "flat" };
+const TYPE_FROM = { percent: "percentage", flat: "flat", freeship: "freeship" };
+const TYPE_TO = { percentage: "percent", flat: "flat", freeship: "freeship" };
 
-const scopeOf = (c) => {
-  if ((c.eligibleProductIds ?? []).length) return "products";
-  if ((c.eligibleCategoryIds ?? []).length) return "categories";
-  return "all";
+const statusOf = (c) => {
+  const now = new Date();
+  if (c.startsAt && new Date(c.startsAt) > now) return "scheduled";
+  if (c.expiresAt && new Date(c.expiresAt) < now) return "expired";
+  return c.isActive ? "active" : "inactive";
 };
 
 const toAdminCoupon = (c) => ({
   id: c._id,
   code: c.code,
-  discountType: TYPE_FROM[c.type] ?? "percentage",
-  discountValue: c.value,
+  title: c.title,
+  description: c.description,
+  type: TYPE_FROM[c.type] ?? "percentage",
+  value: c.value,
   minOrderValue: c.minOrder ?? 0,
   maxDiscount: c.maxDiscount ?? null,
   usageLimit: c.usageLimit ?? null,
-  usageCount: c.usedCount ?? 0,
-  expiry: c.expiresAt,
+  perUserLimit: c.perUserLimit ?? null,
+  usedCount: c.usedCount ?? 0,
+  startsAt: c.startsAt,
+  expiresAt: c.expiresAt,
   active: c.isActive,
-  scope: scopeOf(c),
-  categories: c.eligibleCategoryIds ?? [],
-  products: c.eligibleProductIds ?? [],
-  title: c.title,
-  description: c.description,
+  status: statusOf(c),
+  applicableCategories: c.eligibleCategoryIds ?? [],
+  applicableProducts: c.eligibleProductIds ?? [],
 });
 
 const tabFilter = (tab) => {
@@ -65,15 +68,17 @@ const buildDoc = (body) => ({
   code: body.code?.toUpperCase(),
   title: body.title ?? body.code,
   description: body.description ?? "",
-  type: TYPE_TO[body.discountType] ?? body.discountType,
-  value: body.discountValue,
+  type: TYPE_TO[body.type] ?? body.type,
+  value: body.value,
   minOrder: body.minOrderValue ?? 0,
   maxDiscount: body.maxDiscount ?? null,
   usageLimit: body.usageLimit ?? null,
-  expiresAt: new Date(body.expiry),
+  perUserLimit: body.perUserLimit ?? 1,
+  startsAt: body.startsAt ? new Date(body.startsAt) : new Date(),
+  expiresAt: new Date(body.expiresAt),
   isActive: body.active ?? true,
-  eligibleCategoryIds: body.scope === "categories" ? body.categories ?? [] : [],
-  eligibleProductIds: body.scope === "products" ? body.products ?? [] : [],
+  eligibleCategoryIds: body.applicableCategories ?? [],
+  eligibleProductIds: body.applicableProducts ?? [],
 });
 
 export const create = async (body, req) => {

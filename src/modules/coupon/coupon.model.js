@@ -9,7 +9,7 @@ const couponSchema = new Schema(
     code: { type: String, required: true, unique: true, uppercase: true, trim: true, index: true },
     title: { type: String, required: true },
     description: { type: String, default: "" },
-    type: { type: String, enum: ["percent", "flat"], default: "percent" },
+    type: { type: String, enum: ["percent", "flat", "freeship"], default: "percent" },
     value: { type: Number, required: true, min: 0 },
     minOrder: { type: Number, default: 0 },
     maxDiscount: { type: Number, default: null },
