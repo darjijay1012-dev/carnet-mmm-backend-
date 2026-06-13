@@ -47,6 +47,9 @@ const envSchema = z.object({
   AWS_ACCESS_KEY_ID: z.string().optional(),
   AWS_SECRET_ACCESS_KEY: z.string().optional(),
   S3_BUCKET: z.string().optional(),
+  // Custom S3-compatible endpoint (e.g. Cloudflare R2: https://<account_id>.r2.cloudflarestorage.com).
+  // Leave unset to use real AWS S3.
+  S3_ENDPOINT: z.string().optional(),
   CDN_BASE_URL: z.string().optional(),
 
   MAIL_FROM: z.string().optional(),

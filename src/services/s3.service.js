@@ -18,6 +18,8 @@ const getClient = () => {
       accessKeyId: env.AWS_ACCESS_KEY_ID,
       secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
     },
+    // R2 and other S3-compatible providers need a custom endpoint + path-style URLs.
+    ...(env.S3_ENDPOINT ? { endpoint: env.S3_ENDPOINT, forcePathStyle: true } : {}),
   });
   return client;
 };
