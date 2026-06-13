@@ -24,7 +24,7 @@ export const listProductsSchema = z
 export const createProductSchema = z.object({
   name: z.string().trim().min(1),
   brand: z.string().trim().min(1),
-  sku: z.string().trim().min(1),
+  sku: z.string().trim().min(1).optional(),
   category: z.string().trim().min(1),
   subcategory: z.string().trim().optional(),
   description: z.string().default(""),
