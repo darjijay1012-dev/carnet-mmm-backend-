@@ -4,6 +4,7 @@ import env from "./config/env.js";
 import logger from "./config/logger.js";
 import { connectDatabase, disconnectDatabase } from "./config/database.js";
 import { closeRedis, getRedis } from "./config/redis.js";
+import { startScheduler, stopScheduler } from "./services/scheduler.service.js";
 
 const server = http.createServer(app);
 
@@ -12,6 +13,7 @@ const shutdown = async (signal) => {
   server.close(async (err) => {
     if (err) logger.error({ err }, "Error closing HTTP server");
     try {
+      stopScheduler();
       await disconnectDatabase();
       await closeRedis();
     } catch (e) {
@@ -39,6 +41,7 @@ process.on("uncaughtException", (err) => {
   try {
     await connectDatabase();
     getRedis(); // initialise (no-op if disabled)
+    startScheduler(); // cron jobs: scheduled-push dispatch, new-order + low-stock alerts
     server.listen(env.PORT, () => {
       logger.info(`API listening on http://localhost:${env.PORT}${env.API_PREFIX}`);
     });

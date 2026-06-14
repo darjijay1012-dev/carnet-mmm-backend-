@@ -14,3 +14,12 @@ export const cancel = asyncHandler(async (req, res) => ok(res, await svc.cancel(
 export const audienceCount = asyncHandler(async (req, res) => ok(res, await svc.audienceCount(req.query)));
 export const stats = asyncHandler(async (req, res) => ok(res, await svc.stats(req.params.id)));
 export const schedule = asyncHandler(async (req, res) => created(res, await svc.schedule(req.body, req)));
+
+// In-app admin notification feed (the top-bar bell).
+export const feed = asyncHandler(async (req, res) => {
+  const { data, meta } = await svc.feed(req.query);
+  return paginated(res, data, meta);
+});
+export const feedUnreadCount = asyncHandler(async (req, res) => ok(res, await svc.feedUnreadCount()));
+export const feedMarkRead = asyncHandler(async (req, res) => ok(res, await svc.markFeedRead(req.params.id)));
+export const feedMarkAllRead = asyncHandler(async (req, res) => ok(res, await svc.markAllFeedRead()));

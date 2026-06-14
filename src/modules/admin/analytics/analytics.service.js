@@ -245,12 +245,130 @@ export const newVsReturning = async ({ period = "30D" }) => {
   ];
 };
 
-export const exportCsv = async ({ period = "30D" }) => {
-  const daily = await dailyRevenue({ period, compare: "false" });
-  const headers = ["date", "revenue"];
-  const lines = [headers.join(",")];
-  for (const d of daily) lines.push([JSON.stringify(d.date), d.current].join(","));
-  return { content: lines.join("\n"), filename: `analytics-${period}-${Date.now()}.csv` };
+/**
+ * Resolve an export window from whatever the client sends. The admin frontend
+ * sends `{ range: "7d"|"30d"|"90d"|"custom", from, to }`; older callers send
+ * `{ period: "7D"|"30D"|"90D" }`. We accept all of them so the exported file
+ * always reflects the date range the user is actually looking at.
+ */
+const resolveExportWindow = ({ range, from, to, period } = {}) => {
+  if (from && to) {
+    const start = new Date(from);
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(to);
+    end.setHours(23, 59, 59, 999);
+    return { start, end, label: `${from}_to_${to}`, days: null };
+  }
+  const daysMap = { "7d": 7, "30d": 30, "90d": 90, "7D": 7, "30D": 30, "90D": 90 };
+  const days = daysMap[range] ?? daysMap[period] ?? 30;
+  const end = new Date();
+  end.setHours(23, 59, 59, 999);
+  const start = new Date(end);
+  start.setDate(start.getDate() - days + 1);
+  start.setHours(0, 0, 0, 0);
+  return { start, end, label: range ?? period ?? `${days}d`, days };
+};
+
+// RFC-4180 CSV cell: quote when it contains a comma, quote, or newline.
+const csvCell = (value) => {
+  const s = value === null || value === undefined ? "" : String(value);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+const csvRow = (cells) => cells.map(csvCell).join(",");
+
+/**
+ * Analytics export. Returns a genuine CSV (UTF-8 with BOM so Excel opens it
+ * cleanly with the ₹ symbol intact). Previously this returned CSV bytes but the
+ * frontend saved them as `.xlsx`, which Excel rejected as "unsupported file
+ * type" — the file now downloads as `.csv` and opens correctly everywhere.
+ */
+export const exportCsv = async (query = {}) => {
+  const { start, end, label } = resolveExportWindow(query);
+
+  const [summaryRows, dailyRows, topRows, catAggRows] = await Promise.all([
+    Order.aggregate([
+      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+      {
+        $group: {
+          _id: null,
+          revenue: { $sum: "$total" },
+          orders: { $sum: 1 },
+          uniqueUsers: { $addToSet: "$userId" },
+        },
+      },
+    ]),
+    Order.aggregate([
+      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m-%d", date: "$placedAt", timezone: "Asia/Kolkata" } },
+          revenue: { $sum: "$total" },
+          orders: { $sum: 1 },
+        },
+      },
+      { $sort: { _id: 1 } },
+    ]),
+    Order.aggregate([
+      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+      { $unwind: "$items" },
+      {
+        $group: {
+          _id: "$items.productId",
+          name: { $first: "$items.name" },
+          units: { $sum: "$items.qty" },
+          revenue: { $sum: "$items.lineTotal" },
+        },
+      },
+      { $sort: { revenue: -1 } },
+      { $limit: 20 },
+    ]),
+    Order.aggregate([
+      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+      { $unwind: "$items" },
+      { $group: { _id: "$items.categoryId", revenue: { $sum: "$items.lineTotal" } } },
+      { $sort: { revenue: -1 } },
+    ]),
+  ]);
+
+  const cats = await Category.find({
+    _id: { $in: catAggRows.map((r) => r._id).filter(Boolean) },
+  }).lean();
+  const catNameById = new Map(cats.map((c) => [c._id, c.name]));
+  const catRows = catAggRows.map((r) => ({
+    name: catNameById.get(r._id) ?? "Uncategorised",
+    revenue: r.revenue,
+  }));
+
+  const s = summaryRows[0] ?? { revenue: 0, orders: 0, uniqueUsers: [] };
+  const aov = s.orders ? Math.round(s.revenue / s.orders) : 0;
+
+  const fmtDate = (d) => d.toISOString().slice(0, 10);
+  const lines = [];
+  lines.push(csvRow(["Carnet MMM — Analytics Export"]));
+  lines.push(csvRow(["Range", label, "From", fmtDate(start), "To", fmtDate(end)]));
+  lines.push("");
+  lines.push(csvRow(["Summary"]));
+  lines.push(csvRow(["Metric", "Value"]));
+  lines.push(csvRow(["Total Revenue (INR)", s.revenue]));
+  lines.push(csvRow(["Total Orders", s.orders]));
+  lines.push(csvRow(["Average Order Value (INR)", aov]));
+  lines.push(csvRow(["Unique Customers", s.uniqueUsers?.length ?? 0]));
+  lines.push("");
+  lines.push(csvRow(["Daily Revenue"]));
+  lines.push(csvRow(["Date", "Revenue (INR)", "Orders"]));
+  for (const d of dailyRows) lines.push(csvRow([d._id, d.revenue, d.orders]));
+  lines.push("");
+  lines.push(csvRow(["Revenue by Category"]));
+  lines.push(csvRow(["Category", "Revenue (INR)"]));
+  for (const c of catRows) lines.push(csvRow([c.name, c.revenue]));
+  lines.push("");
+  lines.push(csvRow(["Top Products"]));
+  lines.push(csvRow(["Rank", "Product", "Units Sold", "Revenue (INR)"]));
+  topRows.forEach((p, i) => lines.push(csvRow([i + 1, p.name, p.units, p.revenue])));
+
+  // Prepend a UTF-8 BOM so Excel renders ₹ and other non-ASCII correctly.
+  const content = `﻿${lines.join("\r\n")}`;
+  return { content, filename: `carnet-analytics-${label}-${Date.now()}.csv` };
 };
 
 export const exportPdf = async ({ period = "30D" }) => {
