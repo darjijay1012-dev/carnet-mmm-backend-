@@ -36,9 +36,14 @@ export const stats = async () => {
     Order.countDocuments({
       status: { $in: ["placed", "confirmed", "packed", "dispatched", "out_for_delivery"] },
     }),
+    // "Low Stock" = low but NOT zero (stock > 0). Truly-zero items are
+    // "Out of Stock". This must match the inventory list's Low Stock filter
+    // (inventory.service.js) so the dashboard count and the "View products →"
+    // destination agree — otherwise the count shows N but the tab is empty.
     Product.countDocuments({
-      $expr: { $lte: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] },
       isActive: true,
+      stock: { $gt: 0 },
+      $expr: { $lte: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] },
     }),
   ]);
 

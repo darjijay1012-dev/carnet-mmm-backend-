@@ -16,7 +16,7 @@ export const listProductsSchema = z.object({
   maxPrice: z.coerce.number().min(0).optional(),
   rating: z.coerce.number().min(1).max(5).optional(),
   sort: z
-    .enum(["relevance", "price_asc", "price_desc", "newest", "rating"])
+    .enum(["relevance", "price_asc", "price_desc", "newest", "rating", "popular"])
     .default("relevance"),
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),

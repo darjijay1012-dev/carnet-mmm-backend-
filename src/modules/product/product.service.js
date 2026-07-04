@@ -50,6 +50,10 @@ const sortStage = (sort) => {
       return { createdAt: -1, _id: 1 };
     case "rating":
       return { "rating.average": -1, _id: 1 };
+    case "popular":
+      // "Popularity" — most-sold first. Mirrors the relevance default, which
+      // also ranks by salesCount, so both surface the best-selling products.
+      return { salesCount: -1, _id: 1 };
     default:
       return { salesCount: -1, _id: 1 };
   }

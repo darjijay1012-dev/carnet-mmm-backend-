@@ -1,5 +1,6 @@
 import PushNotification from "../models/pushNotification.model.js";
 import AdminNotification from "../models/adminNotification.model.js";
+import Notification from "../../notification/notification.model.js";
 import User from "../../user/user.model.js";
 import ApiError from "../../../utils/ApiError.js";
 import logger from "../../../config/logger.js";
@@ -17,6 +18,54 @@ const buildAudienceFilter = ({ target, cities, phone }) => {
     return { $or: [{ lastLoginAt: { $lt: days } }, { lastLoginAt: null }] };
   }
   return {};
+};
+
+/**
+ * Fan a broadcast out to the per-user in-app notification feed (the mobile
+ * app's bell). This is what makes admin push visible in the app even when FCM
+ * is not configured — the app polls `GET /notifications` and shows these.
+ *
+ * Written in batches so a broadcast to "all users" can't blow up memory.
+ * Best-effort: never throws, so a feed-write hiccup can't fail the send.
+ */
+const fanOutInApp = async (doc, audFilter) => {
+  try {
+    const cursor = User.find({ ...audFilter, isBlocked: false })
+      .select("_id")
+      .lean()
+      .cursor();
+
+    const BATCH = 1000;
+    let batch = [];
+    let total = 0;
+    const flush = async () => {
+      if (!batch.length) return;
+      await Notification.insertMany(
+        batch.map((u) => ({
+          userId: u._id,
+          type: "promotion",
+          iconKey: "bell",
+          tintKey: "primary",
+          title: doc.title,
+          body: doc.body,
+          deepLink: doc.deepLink ?? null,
+          payload: doc.imageUrl ? { imageUrl: doc.imageUrl } : {},
+        })),
+        { ordered: false },
+      );
+      total += batch.length;
+      batch = [];
+    };
+
+    for await (const u of cursor) {
+      batch.push(u);
+      if (batch.length >= BATCH) await flush();
+    }
+    await flush();
+    if (total) logger.info({ notificationId: doc._id, total }, "Broadcast written to in-app feed.");
+  } catch (err) {
+    logger.error({ err, notificationId: doc._id }, "Failed to write broadcast to in-app feed.");
+  }
 };
 
 export const audienceCount = async ({ target, cities, phone }) => {
@@ -102,6 +151,10 @@ export const send = async (body, req) => {
       );
     }
     await doc.save();
+
+    // Always mirror the broadcast into the in-app feed so users see it in the
+    // app regardless of whether FCM push was delivered.
+    await fanOutInApp(doc, audFilter);
   }
 
   await writeAudit({
@@ -159,6 +212,10 @@ export const dispatchDuePushNotifications = async () => {
     }
     // eslint-disable-next-line no-await-in-loop
     await doc.save();
+
+    // Mirror into the per-user in-app feed (bell), same as immediate sends.
+    // eslint-disable-next-line no-await-in-loop
+    await fanOutInApp(doc, audFilter);
 
     // eslint-disable-next-line no-await-in-loop
     await createAdminNotification({
