@@ -12,6 +12,7 @@
     "dev": "node --watch src/server.js",
     "lint": "eslint .",
     "format": "prettier --write \"**/*.{js,json,md}\"",
+    "invoice:preview": "node scripts/preview-invoice.js",
     "seed": "node scripts/seed.js",
     "seed:admin": "node src/modules/admin/seed.admin.js"
   },
@@ -33,6 +34,7 @@
     "mongoose-paginate-v2": "^1.8.5",
     "multer": "^1.4.5-lts.1",
     "nodemailer": "^6.9.16",
+    "pdfkit": "^0.19.1",
     "pino": "^9.5.0",
     "pino-http": "^10.3.0",
     "pino-pretty": "^11.3.0",

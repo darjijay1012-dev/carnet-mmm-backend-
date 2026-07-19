@@ -22,7 +22,19 @@ const settingsSchema = new Schema(
 
 export const DEFAULT_SETTINGS = {
   general: {
+    // Brand wordmark. Rendered two-tone at the top of the tax invoice.
     storeName: "Carnet MMM",
+    // Registered legal entity — this is the name that must match the GSTIN
+    // registration, and it is NOT the same as the brand. Do not collapse the two.
+    legalName: "Huseni Stationery & Paper Mart",
+    // Seller address for the invoice header, one array element per rendered line.
+    // Kept separate from `storeAddress` (single-line, used elsewhere) so the
+    // invoice can show the full registered address without a code deploy.
+    addressLines: [
+      "Pinjarwad, M.G. Road, Limdi Falia, Nichawas Bazar",
+      "Godhra – 389001, Panchmahal, Gujarat, India",
+    ],
+    authorisedSignatory: "Murtuza Valikarimwala",
     storeEmail: "support@carnetstore.in",
     storePhone: "+91 98765 00000",
     storeAddress: "Godhra, Gujarat",

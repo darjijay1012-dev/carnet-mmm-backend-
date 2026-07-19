@@ -193,6 +193,12 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
           qty: it.qty,
           lineTotal,
           categoryId: product.categoryId,
+          // Tax snapshot. The invoice must show the SKU, HSN code and GST rate
+          // that applied on the order date — re-reading the product at invoice
+          // time would silently restate history if the rate changed since.
+          sku: variant?.sku ?? product.sku ?? null,
+          hsnCode: product.hsnCode ?? null,
+          gstRate: product.gstRate ?? null,
         });
       }
 

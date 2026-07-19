@@ -28,6 +28,8 @@ export const reorder = asyncHandler(async (req, res) =>
   ok(res, await svc.reorder(req.user.id, req.params.id)),
 );
 
+// SUPERSEDED by invoice.controller.js — no route points here. Do not wire it back
+// up; it redirects to the unused `invoiceUrl` field. Retained pending cleanup.
 export const invoice = asyncHandler(async (req, res) => {
   const order = await svc.getOrder(req.user.id, req.params.id);
   // Real impl: stream a PDF from S3. Stub returns JSON link so the route is wired.

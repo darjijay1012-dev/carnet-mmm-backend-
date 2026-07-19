@@ -1,6 +1,8 @@
 import Order from "../../order/order.model.js";
 import ApiError from "../../../utils/ApiError.js";
+import logger from "../../../config/logger.js";
 import { advanceTimeline } from "../../order/timeline.util.js";
+import { ensureInvoice } from "../../order/invoice.service.js";
 import { writeAudit } from "../models/auditLog.model.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import {
@@ -116,6 +118,26 @@ export const counts = async () => {
 const findOrderByAnyId = async (id) =>
   Order.findOne({ $or: [{ _id: id }, { orderNumber: id }] });
 
+/**
+ * Generate the invoice as soon as an order is confirmed, so the PDF exists
+ * before the customer asks for it.
+ *
+ * Never allowed to fail the status transition: confirming an order is the
+ * business-critical operation, issuing its invoice is not. On failure the route
+ * falls through to lazy generation on first download.
+ */
+const issueInvoiceOnConfirm = async (doc) => {
+  if (doc.status !== "confirmed" || doc.invoice?.generated) return;
+  try {
+    await ensureInvoice(doc);
+  } catch (err) {
+    logger.error(
+      { err, orderId: doc._id },
+      "invoice generation failed on confirm; will retry lazily on first download",
+    );
+  }
+};
+
 export const getById = async (id) => {
   const doc = await findOrderByAnyId(id);
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
@@ -134,6 +156,7 @@ export const updateStatus = async (id, body, req) => {
   }
   advanceTimeline(doc, doc.status, { note: body.note });
   await doc.save();
+  await issueInvoiceOnConfirm(doc);
   await writeAudit({
     req,
     action: "order.status_update",
@@ -196,6 +219,8 @@ export const bulkStatus = async ({ ids, status, note }, req) => {
       advanceTimeline(doc, dbStatus, { note });
       // eslint-disable-next-line no-await-in-loop
       await doc.save();
+      // eslint-disable-next-line no-await-in-loop
+      await issueInvoiceOnConfirm(doc);
       modified += 1;
     } catch (e) {
       errors.push({ id: doc.orderNumber ?? doc._id, message: e.message });

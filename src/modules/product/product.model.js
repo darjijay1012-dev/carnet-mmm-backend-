@@ -39,6 +39,13 @@ const productSchema = new Schema(
     stock: { type: Number, default: 0, min: 0 },
     isActive: { type: Boolean, default: true, index: true },
 
+    // GST classification. Deliberately null by default and never backfilled with
+    // a guess — a wrong HSN code or rate on a filed invoice is a compliance
+    // problem, so an unset value must fall back visibly rather than silently
+    // inherit something plausible. Entered per-product by the store.
+    hsnCode: { type: String, default: null },
+    gstRate: { type: Number, default: null },
+
     images: { type: [String], default: [] },
     thumbnail: { type: String, default: null },
 

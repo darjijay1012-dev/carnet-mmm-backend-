@@ -1,0 +1,8 @@
+# Force binary handling. Git's NUL-byte heuristic normally detects these, but a
+# misfire on Windows with core.autocrlf=true rewrites \n to \r\n inside the file,
+# corrupting it silently — the commit looks clean and the failure only surfaces in
+# production at registerFont() or image embed time.
+*.ttf  binary
+*.png  binary
+*.pdf  binary
+*.docx binary

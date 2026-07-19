@@ -24,6 +24,13 @@ const orderItemSchema = new Schema(
     qty: { type: Number, required: true },
     lineTotal: { type: Number, required: true },
     categoryId: { type: String, default: null },
+    // Tax snapshots captured at order creation. An invoice must show the rate
+    // and code that applied on the order date, not whatever the product carries
+    // today. Null on orders placed before this field existed — the invoice
+    // service resolves those from the live Product at generation time.
+    sku: { type: String, default: null },
+    hsnCode: { type: String, default: null },
+    gstRate: { type: Number, default: null },
   },
   { _id: true, versionKey: false },
 );
@@ -114,6 +121,11 @@ const addressSnapshotSchema = new Schema(
     country: { type: String, default: "IN" },
     latitude: Number,
     longitude: Number,
+    // B2B buyer GSTIN. Nothing populates this yet — checkout does not capture it.
+    // It exists now because invoices are immutable under GST: any invoice issued
+    // before capture ships would permanently lack it, blocking input tax credit
+    // for that buyer and requiring a credit note plus re-issue to correct.
+    gstin: { type: String, default: null },
   },
   { _id: false },
 );
@@ -164,7 +176,17 @@ const orderSchema = new Schema(
     },
     awb: { type: String, default: null },
     courier: { type: String, default: null },
+    // Legacy field, retained and unused. The invoice block below supersedes it.
     invoiceUrl: { type: String, default: null },
+    // Issued tax invoice. `key` is the R2 object key, never a URL — invoice URLs
+    // are signed and expire, so persisting one would store a dead link.
+    invoice: {
+      number: { type: String, default: null },
+      key: { type: String, default: null },
+      issuedAt: { type: Date, default: null },
+      fyYear: { type: String, default: null },
+      generated: { type: Boolean, default: false },
+    },
     expectedDeliveryAt: { type: Date, default: null },
     placedAt: { type: Date, default: () => new Date() },
     cancelReason: { type: String, default: null },
@@ -188,6 +210,8 @@ const orderSchema = new Schema(
 
 orderSchema.index({ userId: 1, placedAt: -1 });
 orderSchema.index({ status: 1, placedAt: -1 });
+// Sparse: only issued invoices carry a number, and no two may share one.
+orderSchema.index({ "invoice.number": 1 }, { unique: true, sparse: true });
 
 export const Refund = mongoose.models.Refund || mongoose.model("Refund", refundSchema);
 export const Return = mongoose.models.Return || mongoose.model("Return", returnSchema);

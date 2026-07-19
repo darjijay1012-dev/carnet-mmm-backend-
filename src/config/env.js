@@ -47,6 +47,10 @@ const envSchema = z.object({
   AWS_ACCESS_KEY_ID: z.string().optional(),
   AWS_SECRET_ACCESS_KEY: z.string().optional(),
   S3_BUCKET: z.string().optional(),
+  // Private bucket, same account/endpoint/credentials as S3_BUCKET. Holds objects
+  // that must never be public-read — invoices carry the customer's name, phone
+  // and home address. Reached only through short-lived presigned GET URLs.
+  S3_BUCKET_PRIVATE: z.string().optional(),
   // Custom S3-compatible endpoint (e.g. Cloudflare R2: https://<account_id>.r2.cloudflarestorage.com).
   // Leave unset to use real AWS S3.
   S3_ENDPOINT: z.string().optional(),

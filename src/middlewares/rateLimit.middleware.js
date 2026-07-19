@@ -63,6 +63,16 @@ export const productsListLimiter = buildLimiter({
   name: "products",
 });
 
+// Invoice generation renders a PDF and round-trips to object storage, so it is
+// far more expensive than a normal read — cheap to abuse, worth capping. Keyed
+// on the authenticated identity, so mount this after the auth guard.
+export const invoiceLimiter = buildLimiter({
+  windowMs: 60 * 1000,
+  limit: 20,
+  keyGenerator: (req) => `invoice:${req.user?.id ?? req.admin?.id ?? req.ip}`,
+  name: "invoice",
+});
+
 export const defaultUserLimiter = buildLimiter({
   windowMs: 60 * 1000,
   limit: 240,
