@@ -3,6 +3,7 @@ import AdminUser from "../models/adminUser.model.js";
 import ApiError from "../../../utils/ApiError.js";
 import { buildMeta, parsePagination } from "../admin.response.js";
 import { ORDER_STATUS_FROM_DB, ORDER_STATUS_TO_DB } from "../admin.mappers.js";
+import { advanceTimeline } from "../../order/timeline.util.js";
 import { writeAudit } from "../models/auditLog.model.js";
 
 const toDelivery = (o) => ({
@@ -79,8 +80,7 @@ export const updateTracking = async (orderId, body, req) => {
     doc.deliveryAgent.name = body.agent;
   }
   if (body.eta) doc.expectedDeliveryAt = new Date(body.eta);
-  doc.timeline = doc.timeline ?? [];
-  doc.timeline.push({ label: body.status, code: doc.status, at: new Date(), done: true, active: true });
+  advanceTimeline(doc, doc.status);
   await doc.save();
   await writeAudit({ req, action: "delivery.tracking", resource: "order", resourceId: doc._id, after: body });
   return toDelivery(doc.toObject());

@@ -1,5 +1,6 @@
 import Order from "../../order/order.model.js";
 import ApiError from "../../../utils/ApiError.js";
+import { advanceTimeline } from "../../order/timeline.util.js";
 import { writeAudit } from "../models/auditLog.model.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import {
@@ -131,15 +132,7 @@ export const updateStatus = async (id, body, req) => {
     doc.deliveryAgent = doc.deliveryAgent ?? {};
     doc.deliveryAgent.name = body.agent;
   }
-  doc.timeline = doc.timeline ?? [];
-  doc.timeline.push({
-    label: body.note?.trim() ? `${body.status}: ${body.note}` : body.status,
-    code: doc.status,
-    at: new Date(),
-    done: true,
-    active: true,
-    upcoming: false,
-  });
+  advanceTimeline(doc, doc.status, { note: body.note });
   await doc.save();
   await writeAudit({
     req,
@@ -175,15 +168,7 @@ export const cancel = async (id, { reason, refund }, req) => {
   }
   doc.status = "cancelled";
   doc.cancelReason = reason;
-  doc.timeline = doc.timeline ?? [];
-  doc.timeline.push({
-    label: `Cancelled: ${reason}`,
-    code: "cancelled",
-    at: new Date(),
-    done: true,
-    active: true,
-    upcoming: false,
-  });
+  advanceTimeline(doc, "cancelled", { note: reason });
   await doc.save();
   // Refund: caller wires Razorpay; the cancel endpoint just records intent.
   await writeAudit({
@@ -208,15 +193,7 @@ export const bulkStatus = async ({ ids, status, note }, req) => {
         continue;
       }
       doc.status = dbStatus;
-      doc.timeline = doc.timeline ?? [];
-      doc.timeline.push({
-        label: note?.trim() ? `${status}: ${note}` : status,
-        code: dbStatus,
-        at: new Date(),
-        done: true,
-        active: true,
-        upcoming: false,
-      });
+      advanceTimeline(doc, dbStatus, { note });
       // eslint-disable-next-line no-await-in-loop
       await doc.save();
       modified += 1;
