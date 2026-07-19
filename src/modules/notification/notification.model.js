@@ -3,25 +3,43 @@ import { newNotificationId } from "../../utils/ids.js";
 
 const { Schema } = mongoose;
 
+/**
+ * SOURCE OF TRUTH for notification types across all three codebases.
+ *
+ * Mirrored verbatim in:
+ *   carnet_mmm_app/lib/core/notifications/notification_type.dart
+ *   carnet_mmm_admin/lib/types/notification.ts
+ *
+ * Append only — never rename or remove a value. Documents keep whatever value
+ * they were written with, and both clients fall back to a generic bell for any
+ * type they don't recognise, so a newer backend can't break an older client.
+ */
+export const NOTIFICATION_TYPES = [
+  // --- original set ---
+  "order_placed",
+  "order_confirmed",
+  "order_dispatched",
+  "order_out_for_delivery",
+  "order_delivered",
+  "order_cancelled",
+  "refund_processed",
+  "promotion",
+  "system",
+  // --- added 2026-07-20 ---
+  "order_packed",
+  "payment_success",
+  "payment_failed",
+  "coupon_new",
+  "return_requested",
+  "return_approved",
+  "cart_reminder",
+];
+
 const notificationSchema = new Schema(
   {
     _id: { type: String, default: newNotificationId },
     userId: { type: String, required: true, index: true },
-    type: {
-      type: String,
-      enum: [
-        "order_placed",
-        "order_confirmed",
-        "order_dispatched",
-        "order_out_for_delivery",
-        "order_delivered",
-        "order_cancelled",
-        "refund_processed",
-        "promotion",
-        "system",
-      ],
-      required: true,
-    },
+    type: { type: String, enum: NOTIFICATION_TYPES, required: true },
     iconKey: { type: String, default: "bell" },
     tintKey: { type: String, default: "primary" },
     title: { type: String, required: true },
