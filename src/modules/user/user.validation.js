@@ -7,17 +7,20 @@ const e164 = z
 
 export const setupProfileSchema = z.object({
   name: z.string().trim().min(2).max(80),
-  email: z.string().trim().toLowerCase().email().optional().nullable(),
+  phone: e164.optional(),
   pincode: z
     .string()
     .trim()
     .regex(/^\d{6}$/, "Pincode must be 6 digits"),
 });
 
+// `email` is deliberately absent: it is the account identity and the only
+// authentication factor, so it cannot be edited through a generic profile PATCH.
+// Changing it needs its own verify-the-new-address flow.
 export const updateProfileSchema = z
   .object({
     name: z.string().trim().min(2).max(80).optional(),
-    email: z.string().trim().toLowerCase().email().optional().nullable(),
+    phone: e164.optional(),
     dob: z.coerce.date().optional(),
     gender: z.enum(["male", "female", "other"]).optional(),
   })
@@ -25,8 +28,6 @@ export const updateProfileSchema = z
 
 export const changePhoneSchema = z.object({
   newPhone: e164,
-  otp: z.string().regex(/^\d{4,8}$/),
-  sessionId: z.string().trim().min(1),
 });
 
 export const pushTokenSchema = z.object({

@@ -1538,11 +1538,88 @@ Request example:
 { "general": { "maintenanceMode": true } }
 ```
 
-### 22.3 Test Razorpay / Shiprocket Credentials
+### 22.3 Test Razorpay / Shiprocket / SMTP Credentials
 - **`POST /settings/payments/test-razorpay`**
 - **`POST /settings/shipping/test-shiprocket`**
+- **`POST /settings/notifications/test-smtp`** — opens an SMTP connection and authenticates
+  without sending anything. Worth its own button: email OTP is the only way a customer can
+  sign in, so broken SMTP means nobody can log in at all.
 
 Returns: `{ "ok": true }` or `{ "ok": false, "error": "..." }`
+
+### 22.4 Payment mode
+
+`settings.payments.mode` is the master switch for which methods checkout offers:
+
+| `mode` | Effect |
+|---|---|
+| `both` | Customer chooses COD or online. |
+| `prepaid_only` | Every order paid online; COD hidden in the app and rejected server-side. |
+| `cod_only` | Online hidden; all orders cash on delivery. |
+
+`codEnabled` / `onlineEnabled` are **derived** from `mode` and are not stored — a second
+stored boolean is what previously let the admin panel and checkout disagree. The `payments`
+section is strictly validated (unknown keys rejected), unlike the other five free-form
+sections. Saving it invalidates the resolver cache so a change takes effect within a minute.
+
+---
+
+## 22A. Automation (cron jobs) — Super Admin only
+
+Marketing and housekeeping jobs (`src/jobs/`) driven by `node-cron`. Every endpoint below is
+gated by `requireSuperAdmin` at the route layer as well as in the UI: "Run now" can push a
+message to every customer at once.
+
+### 22A.1 List jobs
+- **`GET /automation/jobs`**
+
+Returns each job's definition joined to its stored config:
+
+```json
+{
+  "key": "abandoned-cart",
+  "title": "Abandoned cart reminder",
+  "description": "Reminds customers about a cart left untouched for 4+ hours.",
+  "category": "offers",
+  "schedule": "0 */4 * * *",
+  "defaultSchedule": "0 */4 * * *",
+  "enabled": true,
+  "params": {},
+  "lastRunAt": "2026-09-23T08:00:02.000Z",
+  "lastStatus": "ok",
+  "lastDurationMs": 412,
+  "lastAffected": 7,
+  "lastError": null,
+  "runCount": 128,
+  "running": false
+}
+```
+
+`category` is one of `offers`, `lifecycle`, `operations`, `maintenance`.
+
+### 22A.2 Update a job
+- **`PATCH /automation/jobs/:key`** body `{ "enabled": false }` or `{ "schedule": "0 12 * * *" }` or `{ "params": { ... } }`
+
+The cron expression is validated against node-cron; an invalid one returns
+`INVALID_SCHEDULE` (400) rather than being saved and silently never firing. Changes are
+applied immediately — no restart. An empty `schedule` clears the override and restores the
+job's built-in default.
+
+### 22A.3 Run a job now
+- **`POST /automation/jobs/:key/run`** → `{ "key", "status": "ok"|"failed"|"skipped", "affected", "error"? }`
+
+`skipped` means a previous run of that job is still in flight.
+
+### 22A.4 Run history
+- **`GET /automation/runs?jobKey=&status=&page=&limit=`**
+
+One row per execution, TTL-expired after 30 days.
+
+**Push safety.** No marketing job calls FCM directly — all of them go through
+`services/pushPolicy.service.js`, which drops blocked users, honours
+`notificationPreferences`, skips anything already in the `PushDispatch` dedupe ledger,
+enforces `PUSH_MAX_PER_USER_PER_DAY`, and defers (rather than drops) during quiet hours.
+Transactional order notifications bypass the preference and frequency checks.
 
 ---
 
@@ -1913,7 +1990,7 @@ Standardized error codes the frontend should handle:
 | **Shiprocket** | Delivery agent assignment, AWB, tracking | Delivery, Orders |
 | **Firebase FCM** | Push notifications | Notifications |
 | **AWS S3 / Cloudinary** | Image storage | Uploads |
-| **Twilio / MSG91** | SMS (OTP, order alerts) | Auth, Orders |
+| **MSG91** | SMS (OTP, order alerts) | Auth, Orders |
 | **SendGrid / AWS SES** | Transactional emails | Auth, Orders, Returns |
 
 ## Appendix B — Database Tables Suggested

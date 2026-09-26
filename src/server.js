@@ -41,7 +41,9 @@ process.on("uncaughtException", (err) => {
   try {
     await connectDatabase();
     getRedis(); // initialise (no-op if disabled)
-    startScheduler(); // cron jobs: scheduled-push dispatch, new-order + low-stock alerts
+    // Cron jobs (src/jobs/). Awaited because scheduling now reads each job's
+    // enabled flag and schedule override from the database.
+    await startScheduler();
     server.listen(env.PORT, () => {
       logger.info(`API listening on http://localhost:${env.PORT}${env.API_PREFIX}`);
     });

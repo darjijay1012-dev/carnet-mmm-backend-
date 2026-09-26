@@ -1,129 +1,213 @@
+import cron from "node-cron";
+import env from "../config/env.js";
 import logger from "../config/logger.js";
-import Order from "../modules/order/order.model.js";
-import Product from "../modules/product/product.model.js";
-import {
-  createAdminNotification,
-  dispatchDuePushNotifications,
-} from "../modules/admin/notifications/notifications.service.js";
+import JobConfig from "../modules/admin/models/jobConfig.model.js";
+import JobRun from "../modules/admin/models/jobRun.model.js";
+import JOBS, { jobByKey } from "../jobs/index.js";
 
 /**
- * Lightweight in-process scheduler ("cron jobs") for the admin panel.
+ * Cron scheduler for the marketing and housekeeping jobs in src/jobs/.
  *
- * Runs three recurring jobs:
- *   1. dispatch-scheduled-push — deliver marketing pushes whose time arrived.
- *   2. new-order-alerts        — raise a bell alert for each newly placed order.
- *   3. low-stock-scan          — raise a bell alert when a product hits its
- *                                low-stock threshold (deduped per product/day).
+ * This replaced a setInterval loop that ran three fixed jobs. The interval
+ * approach was right while everything was "every N minutes" polling and is
+ * wrong now: these jobs have to fire at specific local times ("Friday 11:00
+ * IST", "daily at 21:30"), be individually paused from the admin panel, and be
+ * re-scheduled without a deploy. Expressing any of that on setInterval means
+ * reimplementing cron badly, so node-cron earns its place in package.json.
  *
- * Implemented with setInterval rather than a cron dependency so it needs no new
- * package. Each tick is guarded against overlap and never throws — a failing job
- * logs and the loop continues.
+ * Responsibilities kept here, out of every job:
+ *   - overlap guard, so a slow run never stacks on itself
+ *   - duration timing and a JobRun audit row per execution
+ *   - catch-all error handling, so one broken job can't take the process down
+ *   - honouring the enabled flag and schedule override in JobConfig
  */
 
-const MINUTE = 60 * 1000;
+const tasks = new Map(); // key → node-cron task
+const inFlight = new Set(); // keys currently executing
+let started = false;
 
-// Only alert on orders placed after the server booted, so a restart doesn't
-// replay the whole order history into the bell.
-let lastOrderCheck = new Date();
+/** Config for one job, falling back to the values declared in its definition. */
+const configFor = async (job) => {
+  const doc = await JobConfig.findById(job.key).lean();
+  return {
+    enabled: doc?.enabled ?? job.defaultEnabled ?? true,
+    schedule: doc?.schedule || job.schedule,
+    params: doc?.params ?? {},
+  };
+};
 
-const timers = [];
-let running = false;
+/**
+ * Run one job with the full wrapper. Never throws — a failing job records its
+ * error and the scheduler carries on.
+ */
+export const runJob = async (key, { trigger = "schedule" } = {}) => {
+  const job = jobByKey(key);
+  if (!job) throw new Error(`Unknown job: ${key}`);
 
-const INR = (n) => `₹${Number(n ?? 0).toLocaleString("en-IN")}`;
-
-async function runScheduledPushes() {
-  try {
-    await dispatchDuePushNotifications();
-  } catch (err) {
-    logger.error({ err }, "scheduler: dispatch scheduled pushes failed");
+  // A job that overruns its own interval would otherwise start again on top of
+  // itself, double-sending every push it had not yet recorded.
+  if (inFlight.has(key)) {
+    logger.warn({ job: key }, "scheduler: skipped — previous run still in flight");
+    await JobConfig.updateOne(
+      { _id: key },
+      { $set: { lastStatus: "skipped", lastRunAt: new Date() } },
+      { upsert: true },
+    );
+    return { status: "skipped", affected: 0 };
   }
-}
 
-async function runNewOrderAlerts() {
+  inFlight.add(key);
+  const startedAt = new Date();
+  const run = await JobRun.create({ jobKey: key, trigger, startedAt, status: "running" });
+
   try {
-    const since = lastOrderCheck;
-    const now = new Date();
-    const orders = await Order.find({
-      placedAt: { $gt: since, $lte: now },
-      status: { $ne: "pending_payment" },
-    })
-      .sort({ placedAt: 1 })
-      .limit(50)
-      .lean();
+    const { params } = await configFor(job);
+    const result = (await job.handler({ params, logger })) ?? {};
+    const durationMs = Date.now() - startedAt.getTime();
+    const affected = result.affected ?? 0;
 
-    for (const o of orders) {
-      // eslint-disable-next-line no-await-in-loop
-      await createAdminNotification({
-        type: "order",
-        title: `New order ${o.orderNumber ?? o._id}`,
-        message: `${o.address?.name ?? "Customer"} · ${INR(o.total)} · ${(o.items ?? []).length} item(s)`,
-        link: `/orders/${o.orderNumber ?? o._id}`,
-        severity: "info",
-        dedupeKey: `order-${o._id}`,
-        meta: { orderId: o._id, total: o.total },
-      });
-    }
-    lastOrderCheck = now;
-    if (orders.length) logger.info({ count: orders.length }, "scheduler: new-order alerts raised");
+    await Promise.all([
+      JobRun.updateOne(
+        { _id: run._id },
+        {
+          $set: {
+            status: "ok",
+            finishedAt: new Date(),
+            durationMs,
+            affected,
+            detail: result.detail ?? {},
+          },
+        },
+      ),
+      JobConfig.updateOne(
+        { _id: key },
+        {
+          $set: {
+            lastRunAt: startedAt,
+            lastStatus: "ok",
+            lastDurationMs: durationMs,
+            lastAffected: affected,
+            lastError: null,
+          },
+          $inc: { runCount: 1 },
+        },
+        { upsert: true },
+      ),
+    ]);
+
+    if (affected) logger.info({ job: key, affected, durationMs }, "scheduler: job completed");
+    return { status: "ok", affected, detail: result.detail ?? {}, durationMs };
   } catch (err) {
-    logger.error({ err }, "scheduler: new-order alerts failed");
+    const durationMs = Date.now() - startedAt.getTime();
+    logger.error({ err, job: key }, "scheduler: job failed");
+    await Promise.all([
+      JobRun.updateOne(
+        { _id: run._id },
+        { $set: { status: "failed", finishedAt: new Date(), durationMs, error: String(err?.message ?? err) } },
+      ),
+      JobConfig.updateOne(
+        { _id: key },
+        {
+          $set: {
+            lastRunAt: startedAt,
+            lastStatus: "failed",
+            lastDurationMs: durationMs,
+            lastError: String(err?.message ?? err),
+          },
+          $inc: { runCount: 1 },
+        },
+        { upsert: true },
+      ),
+    ]);
+    return { status: "failed", affected: 0, error: String(err?.message ?? err) };
+  } finally {
+    inFlight.delete(key);
   }
-}
+};
 
-async function runLowStockScan() {
-  try {
-    const low = await Product.find({
-      isActive: true,
-      $expr: { $lte: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] },
-    })
-      .select("name stock lowStockThreshold")
-      .limit(100)
-      .lean();
+/** Manual "Run now" from the admin panel. */
+export const runJobNow = (key) => runJob(key, { trigger: "manual" });
 
-    // Dedupe per product per calendar day so the bell isn't spammed each tick.
-    const day = new Date().toISOString().slice(0, 10);
-    for (const p of low) {
-      const isOut = (p.stock ?? 0) <= 0;
-      // eslint-disable-next-line no-await-in-loop
-      await createAdminNotification({
-        type: "low_stock",
-        title: isOut ? `Out of stock: ${p.name}` : `Low stock: ${p.name}`,
-        message: isOut
-          ? "This product is out of stock — restock to keep it sellable."
-          : `Only ${p.stock} left (threshold ${p.lowStockThreshold ?? 5}).`,
-        link: `/inventory`,
-        severity: isOut ? "error" : "warning",
-        dedupeKey: `low-stock-${p._id}-${day}`,
-        meta: { productId: p._id, stock: p.stock },
-      });
-    }
-  } catch (err) {
-    logger.error({ err }, "scheduler: low-stock scan failed");
+const unschedule = (key) => {
+  const task = tasks.get(key);
+  if (task) {
+    task.stop();
+    tasks.delete(key);
   }
-}
+};
 
-export function startScheduler() {
-  if (running) return;
-  running = true;
+/** (Re)register one job against node-cron using its current config. */
+export const scheduleJob = async (job) => {
+  unschedule(job.key);
+  const { enabled, schedule } = await configFor(job);
+  if (!enabled) return false;
 
-  // Push dispatch + new-order alerts: every minute (near-real-time bell).
-  timers.push(setInterval(runScheduledPushes, MINUTE));
-  timers.push(setInterval(runNewOrderAlerts, MINUTE));
-  // Low-stock scan: every 15 minutes is plenty.
-  timers.push(setInterval(runLowStockScan, 15 * MINUTE));
+  if (!cron.validate(schedule)) {
+    logger.error({ job: job.key, schedule }, "scheduler: invalid cron expression — job not scheduled");
+    return false;
+  }
 
-  // Kick an initial low-stock scan shortly after boot so the bell isn't empty.
-  timers.push(setTimeout(runLowStockScan, 10 * 1000));
+  const task = cron.schedule(schedule, () => runJob(job.key), {
+    scheduled: true,
+    timezone: env.CRON_TIMEZONE,
+  });
+  tasks.set(job.key, task);
+  return true;
+};
 
-  for (const t of timers) if (typeof t.unref === "function") t.unref();
-  logger.info("Admin scheduler started (scheduled-push, new-order, low-stock jobs).");
+/** Apply a config change immediately, without a restart. */
+export const rescheduleJob = async (key) => {
+  const job = jobByKey(key);
+  if (!job) throw new Error(`Unknown job: ${key}`);
+  return scheduleJob(job);
+};
+
+export async function startScheduler() {
+  if (started) return;
+  if (!env.CRON_ENABLED) {
+    logger.warn("Scheduler disabled (CRON_ENABLED=false) — no jobs will run.");
+    return;
+  }
+  started = true;
+
+  let count = 0;
+  for (const job of JOBS) {
+    if (await scheduleJob(job)) count += 1;
+  }
+  logger.info(
+    { scheduled: count, total: JOBS.length, timezone: env.CRON_TIMEZONE },
+    "Scheduler started.",
+  );
 }
 
 export function stopScheduler() {
-  for (const t of timers) {
-    clearInterval(t);
-    clearTimeout(t);
-  }
-  timers.length = 0;
-  running = false;
+  for (const task of tasks.values()) task.stop();
+  tasks.clear();
+  started = false;
 }
+
+/** Job definitions joined to their stored config — powers the Automation tab. */
+export const getJobStatus = async () => {
+  const configs = await JobConfig.find().lean();
+  const byKey = new Map(configs.map((c) => [c._id, c]));
+  return JOBS.map((j) => {
+    const c = byKey.get(j.key);
+    return {
+      key: j.key,
+      title: j.title,
+      description: j.description,
+      category: j.category,
+      schedule: c?.schedule || j.schedule,
+      defaultSchedule: j.schedule,
+      enabled: c?.enabled ?? j.defaultEnabled ?? true,
+      params: c?.params ?? {},
+      lastRunAt: c?.lastRunAt ?? null,
+      lastStatus: c?.lastStatus ?? null,
+      lastDurationMs: c?.lastDurationMs ?? null,
+      lastAffected: c?.lastAffected ?? null,
+      lastError: c?.lastError ?? null,
+      runCount: c?.runCount ?? 0,
+      running: inFlight.has(j.key),
+    };
+  });
+};

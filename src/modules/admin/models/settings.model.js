@@ -43,11 +43,26 @@ export const DEFAULT_SETTINGS = {
     maintenanceMode: false,
   },
   payments: {
+    // The master switch, and the only field the store owner sets directly.
+    //   both         – customer picks COD or online
+    //   prepaid_only – every order must be paid online; COD is hidden in the app
+    //   cod_only     – online payment is hidden; all orders are cash on delivery
+    //
+    // `codEnabled` / `onlineEnabled` are DERIVED from this by
+    // modules/admin/settings/paymentPolicy.js and are never stored. Keeping a
+    // second stored boolean is what let the admin panel and the app disagree
+    // about COD before this was consolidated.
+    mode: "both",
+    codMinOrder: 0,
+    // 0 means "no ceiling". Any positive value caps the order total for COD.
+    codMaxOrder: 5000,
+    codDisabledMessage:
+      "Cash on Delivery is not available right now. Please pay online to place your order.",
+    onlineDisabledMessage:
+      "Online payment is temporarily unavailable. Please choose Cash on Delivery.",
+    codBlockedPincodes: [],
     razorpayEnabled: false,
     razorpayKeyId: "",
-    codEnabled: true,
-    codMinOrder: 0,
-    codMaxOrder: 5000,
     walletEnabled: false,
   },
   shipping: {

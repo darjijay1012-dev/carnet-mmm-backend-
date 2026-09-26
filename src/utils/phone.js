@@ -10,3 +10,10 @@ export const maskPhone = (phone) => {
   const tail = phone.slice(-3);
   return `${cc}${head} *** *${tail}`;
 };
+
+/**
+ * SMS providers want the bare international number, without the leading "+":
+ * +919876543210 → 919876543210. We keep E.164 everywhere internally; this is
+ * applied only at the provider HTTP boundary.
+ */
+export const toMsisdn = (phone) => String(phone ?? "").replace(/^\+/, "");

@@ -165,7 +165,9 @@ export const resetPassword = async ({ token, newPassword }) => {
 };
 
 export const requestOtp = async () => {
-  // Stub for future phone-OTP login. Twilio wiring lives in services/twilio.service.js.
+  // Stub for a future second factor on admin login. Admin auth is password-based
+  // (argon2) and deliberately separate from the customer email-OTP flow — a
+  // shared code path would let a customer session reach admin endpoints.
   throw ApiError.badRequest("NOT_IMPLEMENTED", "OTP login not yet enabled for admin");
 };
 

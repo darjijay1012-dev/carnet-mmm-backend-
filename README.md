@@ -17,7 +17,7 @@ Node.js + Express 5 + MongoDB (Mongoose 8) implementation of `BACKEND_API.md`.
 | Rate limit | express-rate-limit 7 (+ rate-limit-redis, Redis optional) |
 | Uploads | multer (memory storage) + AWS SDK v3 S3 presign |
 | Payments | razorpay 2 |
-| OTP | twilio 5 (Verify API) |
+| OTP | MSG91 regular OTP API (v5, via `fetch`) |
 | Mail | nodemailer 6 |
 | IDs | ulid 2 (prefixed string ids: `u_…`, `ord_…`, `p_…`) |
 
@@ -30,7 +30,7 @@ src/
   config/             env (Zod-validated), logger, database, redis
   utils/              ApiError, ApiResponse, asyncHandler, jwt, ids, pagination, phone
   middlewares/        auth, validate, error, rateLimit, requestId, clientHeaders, upload, notFound
-  services/           External integrations (twilio, razorpay, shiprocket, s3, geocode, pincode, slack, mail)
+  services/           External integrations (msg91, razorpay, shiprocket, s3, geocode, pincode, slack, mail)
   modules/<feature>/  Self-contained module: model.js, validation.js, service.js, controller.js, routes.js
   routes/index.js     Single mount point that composes all modules under /v1
 ```
@@ -68,7 +68,7 @@ Then `GET http://localhost:4000/health`.
 
 ### Dev shortcuts
 
-- OTP requires real Twilio Verify credentials (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID`). There is **no** dev bypass code — if Twilio is unconfigured, send/verify-otp return `500 OTP_SERVICE_UNAVAILABLE`.
+- OTP goes through MSG91 (`MSG91_AUTH_KEY`, `MSG91_OTP_TEMPLATE_ID`). Outside production, setting `DEV_OTP_BYPASS=true` — or simply leaving MSG91 unconfigured — selects a dev provider that sends no SMS and accepts the fixed code `123456`. This can never happen in production: startup fails if MSG91 credentials are missing or if `DEV_OTP_BYPASS` is enabled while `NODE_ENV=production`.
 - If Razorpay creds are not set, `placeOrder` returns a fake `order_dev_…` so the flow can be exercised end-to-end.
 - If S3 creds are not set, the avatar / presign endpoints return a stub URL (`https://example.invalid/…`).
 - Redis is opt-in (`REDIS_ENABLED=true`); rate limiting falls back to in-memory.

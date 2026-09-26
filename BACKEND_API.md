@@ -1,6 +1,6 @@
 # Carnet — Backend API Specification
 
-**Stack (recommended):** Node.js 20 LTS · Express 4 / NestJS 10 · MongoDB Atlas / PostgreSQL 16 · Redis 7 (cache + OTP) · Firebase Admin SDK (push) · Razorpay SDK · Twilio SDK · Shiprocket REST · AWS S3 / Cloudflare R2 (uploads)
+**Stack (recommended):** Node.js 20 LTS · Express 4 / NestJS 10 · MongoDB Atlas / PostgreSQL 16 · Redis 7 (cache + OTP) · Firebase Admin SDK (push) · Razorpay SDK · MSG91 OTP API · Shiprocket REST · AWS S3 / Cloudflare R2 (uploads)
 
 **Base URL:** `https://api.carnet.app/v1`
 
@@ -60,59 +60,102 @@
 
 ## 1. Auth
 
-Used by: `SplashScreen`, `PhoneEntryScreen`, `OtpScreen`, `ProfileSetupScreen`.
+Used by: `SplashScreen`, `EmailEntryScreen`, `SignupScreen`, `EmailOtpScreen`, `AuthInterceptSheet`.
 
-### 1.1 Send OTP
+**Email OTP is the only authentication factor.** There is no password and no SMS/phone
+verification — the mobile number is collected at signup as a delivery and contact detail and
+is never used to prove identity. Signup and sign-in share the same two endpoints and differ
+only by `purpose`.
 
-`POST /auth/send-otp` · **No auth**
+Codes are generated with `crypto.randomInt`, stored only as a salted SHA-256 hash, and
+delivered over SMTP (nodemailer). A code is single-use and valid only against the
+`sessionId` that issued it.
+
+### 1.1 Request a code
+
+`POST /auth/email/request-otp` · **No auth**
 
 ```json
-{ "phone": "+919876543210", "intent": "login" }
+{ "email": "you@example.com", "purpose": "login" }
 ```
 
-Server: Twilio Verify API → `verifications.create({ to, channel: 'sms' })`. Rate-limit 5/hour/phone via Redis.
+For signup, `profile` is required (and rejected on `login` — accepting it there would let an
+unauthenticated request overwrite a returning user's profile):
+
+```json
+{
+  "email": "you@example.com",
+  "purpose": "signup",
+  "profile": { "name": "Dharmesh Vaghela", "phone": "+919876543210" }
+}
+```
+
+Existence is checked here rather than at verify time, so the customer learns they picked the
+wrong flow before waiting on an email. Rate limit: 5 requests / address / 15 min.
 
 ```json
 {
   "sessionId": "ve_8K2gHpL...",
-  "expiresIn": 300,
-  "channel": "sms",
-  "maskedPhone": "+91987 *** *210"
+  "expiresIn": 600,
+  "maskedEmail": "you***@example.com",
+  "resendAfter": 60,
+  "purpose": "login"
 }
 ```
 
-Errors: `INVALID_PHONE` (400), `RATE_LIMITED` (429), `TWILIO_ERROR` (502).
+Errors: `VALIDATION_ERROR` (400), `EMAIL_IN_USE` (409, signup on an existing address),
+`PHONE_IN_USE` (409), `ACCOUNT_NOT_FOUND` (404, login on an unknown address),
+`RATE_LIMITED` (429), `MAIL_SEND_FAILED` (502).
 
-### 1.2 Verify OTP
+### 1.2 Resend a code
 
-`POST /auth/verify-otp` · **No auth**
+`POST /auth/email/resend-otp` · **No auth**
 
 ```json
-{ "phone": "+919876543210", "otp": "948236", "sessionId": "ve_8K2gHpL..." }
+{ "sessionId": "ve_8K2gHpL..." }
 ```
 
-Server: `twilio.verify.v2.services(SID).verificationChecks.create({ to, code })`. On success, upsert User, mint JWT pair, save refresh token (Redis `auth:refresh:{userId}:{jti}`).
+Issues a **new** code for the same session — only the hash of the original was stored, so it
+is unrecoverable by design. Returns the same shape as 1.1.
+
+Errors: `INVALID_SESSION` (400), `OTP_COOLDOWN` (429, with `details.retryAfter` seconds).
+
+### 1.3 Verify a code
+
+`POST /auth/email/verify-otp` · **No auth**
+
+```json
+{ "sessionId": "ve_8K2gHpL...", "email": "you@example.com", "otp": "948236" }
+```
+
+On a `signup` session the account is created here from the profile captured in 1.1 — there is
+no separate profile-setup step. On a `login` session the existing account is opened. Either
+way a JWT pair is minted and the refresh token persisted.
 
 ```json
 {
   "user": {
     "id": "u_01HEX...",
+    "email": "you@example.com",
+    "emailVerified": true,
+    "name": "Dharmesh Vaghela",
     "phone": "+919876543210",
-    "name": null,
-    "email": null,
-    "isProfileComplete": false,
-    "createdAt": "2026-05-17T10:24:30.000Z"
+    "isProfileComplete": true,
+    "createdAt": "2026-09-23T10:24:30.000Z"
   },
   "tokens": {
     "accessToken": "eyJhbGciOi...",
     "refreshToken": "eyJhbGciOi...",
     "accessExpiresIn": 900,
     "refreshExpiresIn": 2592000
-  }
+  },
+  "isNewUser": true
 }
 ```
 
-Errors: `INVALID_OTP` (400), `OTP_EXPIRED` (410), `MAX_ATTEMPTS_REACHED` (429).
+Errors: `INVALID_OTP` (400, also covers expired/consumed/unknown sessions — with
+`details.attemptsRemaining` while attempts are left), `MAX_ATTEMPTS_EXCEEDED` (429 after 5
+wrong codes, with `details.lockoutUntil`), `EMAIL_IN_USE` (409), `ACCOUNT_BLOCKED` (403).
 
 ### 1.3 Refresh access token
 
@@ -1023,7 +1066,11 @@ Used by: `HomeScreen`, `SplashScreen`, `AboutScreen`.
 
 ### 17.1 Bootstrap config
 
-`GET /config` · **public** (cache 5 min)
+`GET /config` · **public** (cache 60 s)
+
+Cached for 60 seconds, not 5 minutes: `payments` below is live store configuration, and an
+admin switching the store to prepaid-only should not watch COD orders keep arriving for the
+rest of a five-minute window.
 
 ```json
 {
@@ -1031,6 +1078,22 @@ Used by: `HomeScreen`, `SplashScreen`, `AboutScreen`.
   "forceUpdate": false,
   "maintenance": { "active": false, "message": null },
   "featureFlags": { "guestCheckout": false, "wishlistShare": true },
+  "limits": {
+    "cartMaxItems": 50,
+    "cartMaxQtyPerItem": 10,
+    "minOrderValue": 0,
+    "freeDeliveryAbove": 499,
+    "codLimit": 5000
+  },
+  "payments": {
+    "mode": "both",
+    "codEnabled": true,
+    "onlineEnabled": true,
+    "codMinOrder": 0,
+    "codMaxOrder": 5000,
+    "codDisabledMessage": null,
+    "onlineDisabledMessage": null
+  },
   "store": {
     "name": "Carnet MMM",
     "address": "Pinjarwad M.G. Road, Godhra – 389001",
@@ -1047,6 +1110,20 @@ Used by: `HomeScreen`, `SplashScreen`, `AboutScreen`.
   }
 }
 ```
+
+**`payments` is the single source of truth for which methods checkout may offer.** It is
+derived from `Settings.payments` in the admin panel by
+`modules/admin/settings/paymentPolicy.js`, and the same resolver backs
+`POST /checkout/quote` and enforcement in `POST /orders`. `mode` is what the store owner
+sets (`both` | `cod_only` | `prepaid_only`); `codEnabled` / `onlineEnabled` are derived from
+it and are never stored.
+
+`limits.codLimit` is **deprecated** — it mirrors `payments.codMaxOrder` so app builds older
+than this release keep working. New clients read `payments`.
+
+Clients must treat a missing `payments` block as "both methods available": a failed config
+fetch must never leave the app unable to place an order. The server enforces the real policy
+regardless, returning `COD_UNAVAILABLE` / `ONLINE_PAYMENT_UNAVAILABLE` (409) on `POST /orders`.
 
 ### 17.2 Home banners / hero carousel
 
@@ -1110,10 +1187,6 @@ Events handled: `payment.captured`, `payment.failed`, `refund.processed`, `order
 
 Pushes status updates → updates `orders.timeline`, fires FCM via `notifications.send`.
 
-### 19.3 Twilio delivery receipts (optional)
-
-`POST /webhooks/twilio/status`
-
 **Outbound** (server fires): order placed, dispatched, OFD, delivered → FCM + WhatsApp Business API + transactional email (SendGrid/Resend).
 
 ---
@@ -1142,8 +1215,9 @@ RSA 2048 — public key served at GET /.well-known/jwks.json for any downstream 
 
 | Endpoint | Window | Limit |
 |---|---|---|
-| `/auth/send-otp` | 1 hour | 5 / phone, 30 / IP |
-| `/auth/verify-otp` | 1 hour | 10 / phone |
+| `/auth/email/request-otp` | 15 min | 5 / email |
+| `/auth/email/resend-otp` | 15 min | 5 / session (plus a 60s per-session cooldown) |
+| `/auth/email/verify-otp` | 15 min | 20 / email (the real brute-force guard is the 5-attempt lockout on the session) |
 | `/search/suggestions` | 1 min | 60 / IP |
 | `/products` | 1 min | 120 / user |
 | Everything else | 1 min | 240 / user |
@@ -1164,7 +1238,8 @@ App is mobile-only; web admin runs from `admin.carnet.app` — explicit allowlis
 - Phone numbers stored E.164.
 - Address line + landmark **column-level encrypted at rest** (AES-256-GCM via AWS KMS / pgcrypto).
 - PCI: card data never touches our servers — Razorpay handles the checkout iframe.
-- Twilio Verify: we never store the OTP.
+- MSG91 owns the OTP lifecycle: we never store the OTP. Only per-phone failed-attempt
+  counters live in Mongo (`OtpAttempt`, TTL-cleaned).
 
 ---
 
@@ -1174,8 +1249,10 @@ App is mobile-only; web admin runs from `admin.carnet.app` — explicit allowlis
 |---|---|
 | SplashScreen | `GET /auth/me`, `GET /config` |
 | OnboardingScreen | — |
-| PhoneEntryScreen | `POST /auth/send-otp` |
-| OtpScreen | `POST /auth/verify-otp`, `POST /auth/send-otp` (resend) |
+| EmailEntryScreen | `POST /auth/email/request-otp` (`purpose: login`) |
+| SignupScreen | `POST /auth/email/request-otp` (`purpose: signup`, with `profile`) |
+| EmailOtpScreen | `POST /auth/email/verify-otp`, `POST /auth/email/resend-otp` |
+| AuthInterceptSheet | same three as above, plus `POST /cart/merge` on success |
 | ProfileSetupScreen | `PUT /users/me`, `GET /addresses/pincode/:p/serviceability` |
 | HomeScreen | `GET /products/collections`, `GET /categories`, `GET /home/banners`, `GET /offers`, `GET /notifications?limit=1` (badge), `GET /cart` (count) |
 | SearchScreen | `GET /search/recent`, `GET /search/trending`, `GET /search/suggestions?q=` |

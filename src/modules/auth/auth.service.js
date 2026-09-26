@@ -1,15 +1,21 @@
 import env from "../../config/env.js";
+import logger from "../../config/logger.js";
 import ApiError from "../../utils/ApiError.js";
 import { hashToken, issueTokenPair, verifyToken } from "../../utils/jwt.js";
-import { maskPhone } from "../../utils/phone.js";
-import { startVerification, checkVerification } from "../../services/twilio.service.js";
+import { normalizeEmail, maskEmail } from "../../utils/email.js";
 import User from "../user/user.model.js";
 import RefreshToken from "./refreshToken.model.js";
-import OtpAttempt from "./otpAttempt.model.js";
+import * as emailOtp from "../../services/emailOtp.service.js";
+import { sendMail } from "../../services/mail.service.js";
+import { welcome } from "../../services/emailTemplates.js";
 
-const MAX_OTP_ATTEMPTS = 5;
-const LOCKOUT_MS = 15 * 60 * 1000;
-const ATTEMPT_TTL_MS = 60 * 60 * 1000;
+/**
+ * Customer authentication — email OTP only.
+ *
+ * There is no password and no SMS path. A user proves identity by receiving a
+ * code at their email address; the mobile number is collected during signup as
+ * a profile/delivery detail and is never an authentication factor.
+ */
 
 const persistRefresh = async ({ jti, userId, token, expiresInSec, meta = {} }) =>
   RefreshToken.create({
@@ -22,65 +28,8 @@ const persistRefresh = async ({ jti, userId, token, expiresInSec, meta = {} }) =
     deviceId: meta.deviceId ?? null,
   });
 
-export const sendOtp = async ({ phone }) => {
-  const v = await startVerification(phone);
-  return {
-    sessionId: v.sid,
-    expiresIn: 300,
-    channel: v.channel,
-    maskedPhone: maskPhone(phone),
-  };
-};
-
-export const verifyOtp = async ({ phone, otp }, requestMeta = {}) => {
-  // Per-phone lockout: 5 failed attempts in 15 min blocks further verification
-  // until the lock expires. Tracked in OtpAttempt (TTL-cleaned automatically).
-  const existing = await OtpAttempt.findOne({ phone });
-  const now = new Date();
-  if (existing?.lockedUntil && existing.lockedUntil > now) {
-    throw new ApiError(429, "MAX_ATTEMPTS_EXCEEDED", "Too many wrong OTPs. Try again later.", {
-      details: { lockoutUntil: existing.lockedUntil.toISOString() },
-    });
-  }
-
-  const result = await checkVerification(phone, otp);
-  if (!result.approved) {
-    const attempt = existing ?? new OtpAttempt({
-      phone,
-      expiresAt: new Date(Date.now() + ATTEMPT_TTL_MS),
-    });
-    attempt.failedCount = (attempt.failedCount ?? 0) + 1;
-    attempt.lastFailedAt = now;
-    if (attempt.failedCount >= MAX_OTP_ATTEMPTS) {
-      attempt.lockedUntil = new Date(Date.now() + LOCKOUT_MS);
-      attempt.expiresAt = new Date(attempt.lockedUntil.getTime() + ATTEMPT_TTL_MS);
-    }
-    await attempt.save();
-
-    if (attempt.lockedUntil) {
-      throw new ApiError(429, "MAX_ATTEMPTS_EXCEEDED", "Too many wrong OTPs. Try again later.", {
-        details: { lockoutUntil: attempt.lockedUntil.toISOString() },
-      });
-    }
-    throw ApiError.badRequest("INVALID_OTP", "The OTP you entered is incorrect", {
-      field: "otp",
-      details: { attemptsRemaining: MAX_OTP_ATTEMPTS - attempt.failedCount },
-    });
-  }
-
-  // Successful verify wipes any prior failed-attempt state for this phone.
-  if (existing) await OtpAttempt.deleteOne({ phone });
-
-  let user = await User.findByPhone(phone);
-  if (!user) {
-    user = await User.create({ phone, phoneVerified: true });
-  } else if (!user.phoneVerified) {
-    user.phoneVerified = true;
-  }
-  user.lastLoginAt = new Date();
-  await user.save();
-
-  const tokens = await issueTokenPair(user._id, { phone: user.phone, roles: user.roles });
+const issueSession = async (user, requestMeta) => {
+  const tokens = await issueTokenPair(user._id, { email: user.email, roles: user.roles });
   await persistRefresh({
     jti: tokens.refreshJti,
     userId: user._id,
@@ -88,15 +37,119 @@ export const verifyOtp = async ({ phone, otp }, requestMeta = {}) => {
     expiresInSec: tokens.refreshExpiresIn,
     meta: requestMeta,
   });
+  return {
+    accessToken: tokens.accessToken,
+    refreshToken: tokens.refreshToken,
+    accessExpiresIn: tokens.accessExpiresIn,
+    refreshExpiresIn: tokens.refreshExpiresIn,
+  };
+};
+
+/**
+ * Step 1 of both signup and login: mint a code and mail it.
+ *
+ * The existence checks happen here rather than at verify time so the user finds
+ * out they typed the wrong flow (signing up on an existing address, or signing
+ * in to an address with no account) before waiting on an email.
+ */
+export const requestEmailOtp = async ({ email, purpose, profile }) => {
+  const addr = normalizeEmail(email);
+  const existing = await User.findByEmail(addr);
+
+  if (purpose === "signup") {
+    if (existing) {
+      throw ApiError.conflict("EMAIL_IN_USE", "This email already has an account. Sign in instead.", {
+        field: "email",
+      });
+    }
+    if (profile?.phone) {
+      const phoneOwner = await User.findByPhone(profile.phone);
+      if (phoneOwner) {
+        throw ApiError.conflict("PHONE_IN_USE", "This mobile number is already linked to another account.", {
+          field: "phone",
+        });
+      }
+    }
+  } else if (!existing) {
+    throw ApiError.notFound("ACCOUNT_NOT_FOUND", "No account found for this email. Create one to continue.", {
+      field: "email",
+    });
+  }
+
+  return emailOtp.requestOtp({ email: addr, purpose, profile });
+};
+
+export const resendEmailOtp = async ({ sessionId }) => emailOtp.resendOtp({ sessionId });
+
+/**
+ * Step 2: check the code, then either create the account (signup) or open a
+ * session on the existing one (login).
+ */
+export const verifyEmailOtp = async ({ sessionId, email, otp }, requestMeta = {}) => {
+  const record = await emailOtp.verifyOtp({ sessionId, email, otp });
+  const addr = record.email;
+
+  if (record.purpose === "signup") {
+    // Re-check under the unique index rather than trusting the pre-send check —
+    // two signups for the same address could have been in flight at once.
+    const clash = await User.findByEmail(addr);
+    if (clash) {
+      throw ApiError.conflict("EMAIL_IN_USE", "This email already has an account. Sign in instead.", {
+        field: "email",
+      });
+    }
+
+    const { name, phone } = record.pendingProfile ?? {};
+    let user;
+    try {
+      user = await User.create({
+        email: addr,
+        emailVerified: true,
+        name: name ?? null,
+        phone: phone ?? null,
+        // Name and phone are captured on the signup form before the code is
+        // sent, so a verified signup already has everything the old
+        // profile-setup step used to collect.
+        isProfileComplete: Boolean(name),
+        lastLoginAt: new Date(),
+      });
+    } catch (err) {
+      if (err?.code === 11000) {
+        const field = Object.keys(err.keyPattern ?? {})[0];
+        throw ApiError.conflict(
+          field === "phone" ? "PHONE_IN_USE" : "EMAIL_IN_USE",
+          field === "phone"
+            ? "This mobile number is already linked to another account."
+            : "This email already has an account. Sign in instead.",
+          { field },
+        );
+      }
+      throw err;
+    }
+
+    // Best-effort — a welcome mail that fails must not undo a valid signup.
+    sendMail({ to: addr, ...welcome({ name }) }).catch(() => {});
+    logger.info({ userId: user._id, email: maskEmail(addr) }, "New account created via email OTP.");
+
+    return {
+      user: user.toPublicProfile(),
+      tokens: await issueSession(user, requestMeta),
+      isNewUser: true,
+    };
+  }
+
+  const user = await User.findByEmail(addr);
+  if (!user) throw ApiError.notFound("ACCOUNT_NOT_FOUND", "No account found for this email.");
+  if (user.isBlocked) throw ApiError.forbidden("ACCOUNT_BLOCKED", "This account has been suspended.");
+
+  user.emailVerified = true;
+  user.lastLoginAt = new Date();
+  await user.save();
 
   return {
     user: user.toPublicProfile(),
-    tokens: {
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      accessExpiresIn: tokens.accessExpiresIn,
-      refreshExpiresIn: tokens.refreshExpiresIn,
-    },
+    tokens: await issueSession(user, requestMeta),
+    isNewUser: false,
   };
 };
 
@@ -120,7 +173,7 @@ export const rotateRefresh = async ({ refreshToken: presented }, requestMeta = {
     throw ApiError.unauthorized("INVALID_REFRESH", "Account unavailable");
   }
 
-  const tokens = await issueTokenPair(user._id, { phone: user.phone, roles: user.roles });
+  const tokens = await issueTokenPair(user._id, { email: user.email, roles: user.roles });
   stored.revokedAt = new Date();
   stored.replacedBy = tokens.refreshJti;
   await stored.save();

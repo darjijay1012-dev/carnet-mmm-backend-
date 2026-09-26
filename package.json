@@ -14,7 +14,10 @@
     "format": "prettier --write \"**/*.{js,json,md}\"",
     "invoice:preview": "node scripts/preview-invoice.js",
     "seed": "node scripts/seed.js",
-    "seed:admin": "node src/modules/admin/seed.admin.js"
+    "seed:admin": "node src/modules/admin/seed.admin.js",
+    "migrate:email-auth": "node scripts/migrate-email-auth.js",
+    "migrate:payment-settings": "node scripts/migrate-payment-settings.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.658.0",
@@ -33,6 +36,7 @@
     "mongoose": "^8.8.0",
     "mongoose-paginate-v2": "^1.8.5",
     "multer": "^1.4.5-lts.1",
+    "node-cron": "^4.6.0",
     "nodemailer": "^6.9.16",
     "pdfkit": "^0.19.1",
     "pino": "^9.5.0",
@@ -40,7 +44,6 @@
     "pino-pretty": "^11.3.0",
     "rate-limit-redis": "^4.2.0",
     "razorpay": "^2.9.5",
-    "twilio": "^5.3.4",
     "ulid": "^2.3.0",
     "zod": "^3.23.8"
   },

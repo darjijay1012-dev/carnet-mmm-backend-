@@ -33,6 +33,17 @@ export const NOTIFICATION_TYPES = [
   "return_requested",
   "return_approved",
   "cart_reminder",
+  // --- added 2026-09-22: marketing automation (src/jobs/*) ---
+  "price_drop",
+  "back_in_stock",
+  "new_arrivals",
+  "coupon_expiring",
+  "deal_digest",
+  "flash_sale",
+  "win_back",
+  "birthday",
+  "reorder_reminder",
+  "review_request",
 ];
 
 const notificationSchema = new Schema(

@@ -10,6 +10,7 @@ import { hydrateCart, getOrCreateCart } from "../cart/cart.service.js";
 import { evaluateCoupon } from "../coupon/coupon.service.js";
 import { CouponUsage } from "../coupon/coupon.model.js";
 import { createOrder as createRzpOrder, createRefund } from "../../services/razorpay.service.js";
+import { resolvePaymentPolicy } from "../admin/settings/paymentPolicy.js";
 import Order, { Refund } from "./order.model.js";
 
 const STATUS_LABELS = {
@@ -118,6 +119,11 @@ export const quote = async (userId, { addressId, couponCode }) => {
   const delivery = hydrated.summary.delivery;
   const total = Math.max(0, subtotal + delivery - discount);
 
+  // Which methods this order may use, from the admin's payment settings. Was
+  // hardcoded to "COD always available" plus a static method list, so the app's
+  // checkout ignored every payment setting the store owner configured.
+  const policy = await resolvePaymentPolicy({ orderTotal: total, pincode: address.pincode });
+
   return {
     items: hydrated.items,
     subtotal,
@@ -125,13 +131,31 @@ export const quote = async (userId, { addressId, couponCode }) => {
     discount,
     total,
     couponCode: code ?? null,
-    codAvailable: true,
+    codAvailable: policy.codAvailable,
+    codUnavailableReason: policy.codUnavailableReason,
+    onlineAvailable: policy.onlineAvailable,
+    onlineUnavailableReason: policy.onlineUnavailableReason,
+    paymentMode: policy.mode,
     estimatedDelivery: "Tomorrow by 8 PM",
-    paymentMethods: [
-      { id: "online", label: "Online Payment", providers: ["upi", "cards", "netbanking", "wallets"] },
-      { id: "cod", label: "Cash on Delivery" },
-    ],
+    paymentMethods: policy.methods,
   };
+};
+
+/**
+ * Reject a payment method the store does not currently accept.
+ *
+ * Called twice during placement, deliberately. The client already hides
+ * disabled methods, but a stale app — or a forged request — can still ask for
+ * one, and the setting can flip between the checkout screen loading and the
+ * order being submitted.
+ */
+const assertMethodAllowed = (method, policy) => {
+  if (method === "cod" && !policy.codAvailable) {
+    throw ApiError.conflict("COD_UNAVAILABLE", policy.codUnavailableReason);
+  }
+  if (method === "online" && !policy.onlineAvailable) {
+    throw ApiError.conflict("ONLINE_PAYMENT_UNAVAILABLE", policy.onlineUnavailableReason);
+  }
 };
 
 export const placeOrder = async (userId, { addressId, couponCode, payment }, requestMeta = {}) => {
@@ -145,6 +169,16 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
       ]);
       if (!address) throw ApiError.notFound("ADDRESS_NOT_FOUND");
       if (!cartDoc || !cartDoc.items.length) throw ApiError.badRequest("CART_EMPTY", "Cart is empty");
+
+      // Amount-independent gate (store mode, blocked pincode, gateway present),
+      // checked BEFORE the loop below decrements stock. On a standalone mongod
+      // the surrounding transaction is a no-op fallback, so a rejection after
+      // the loop would leave stock decremented for an order that was never
+      // created. The amount-dependent limits are re-checked once `total` exists.
+      assertMethodAllowed(
+        payment.method,
+        await resolvePaymentPolicy({ pincode: address.pincode }),
+      );
 
       const ids = cartDoc.items.map((i) => i.productId);
       const products = await Product.find({ _id: mongoose.trusted({ $in: ids }), isActive: true }).session(session);
@@ -217,6 +251,12 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
         couponDoc = r.coupon;
       }
       const total = Math.max(0, subtotal + delivery - discount);
+
+      // Second gate: the COD min/max ceilings, which need the priced total.
+      assertMethodAllowed(
+        payment.method,
+        await resolvePaymentPolicy({ orderTotal: total, pincode: address.pincode }),
+      );
 
       const [order] = await Order.create(
         [

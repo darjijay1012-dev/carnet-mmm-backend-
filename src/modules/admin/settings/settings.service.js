@@ -2,6 +2,8 @@ import Settings, { DEFAULT_SETTINGS } from "../models/settings.model.js";
 import Zone from "../models/zone.model.js";
 import { writeAudit } from "../models/auditLog.model.js";
 import { lookupPincode } from "../../../services/pincode.service.js";
+import { invalidate as invalidatePaymentPolicy } from "./paymentPolicy.js";
+import { verifyMailTransport } from "../../../services/mail.service.js";
 
 const ensureDoc = async () => {
   let doc = await Settings.findById("GLOBAL");
@@ -40,6 +42,10 @@ export const update = async (patch, req) => {
     doc.markModified(section);
   }
   await doc.save();
+  // Drop the cached payment policy immediately — otherwise a store owner who
+  // switches to prepaid-only would watch COD orders keep arriving for up to a
+  // minute and reasonably conclude the toggle is broken.
+  invalidatePaymentPolicy();
   await writeAudit({ req, action: "settings.update", resource: "settings", meta: { sections: Object.keys(patch) } });
   return redact(merged(doc.toObject()));
 };
@@ -84,3 +90,11 @@ export const testShiprocket = async () => {
   if (!shiprocketToken) return { ok: false, error: "shiprocketToken not configured" };
   return { ok: true, message: "Token present (stub)" };
 };
+
+/**
+ * Open an SMTP connection and authenticate without sending anything. Worth a
+ * button of its own: email OTP is the only way into a customer account, so
+ * broken SMTP means nobody can log in, and the operator should be able to find
+ * that out before a customer does.
+ */
+export const testSmtp = async () => verifyMailTransport();

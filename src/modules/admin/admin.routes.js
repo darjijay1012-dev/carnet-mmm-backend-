@@ -20,6 +20,7 @@ import returnsRoutes from "./returns/returns.routes.js";
 import zonesRoutes from "./zones/zones.routes.js";
 import adminUsersRoutes from "./adminUsers/adminUsers.routes.js";
 import settingsRoutes from "./settings/settings.routes.js";
+import automationRoutes from "./automation/automation.routes.js";
 import uploadsRoutes from "./uploads/uploads.routes.js";
 import adminErrorHandler from "./admin.error.js";
 
@@ -45,6 +46,7 @@ router.use("/returns", returnsRoutes);
 router.use("/zones", zonesRoutes);
 router.use("/admin-users", adminUsersRoutes);
 router.use("/settings", settingsRoutes);
+router.use("/automation", automationRoutes);
 router.use("/uploads", uploadsRoutes);
 
 // 404 fallback inside admin namespace. Must be an ApiError so adminErrorHandler

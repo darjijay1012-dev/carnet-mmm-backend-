@@ -25,15 +25,26 @@ const envSchema = z.object({
   JWT_PUBLIC_KEY: z.string().optional(),
   JWT_SECRET: z.string().min(16).default("dev-only-change-me-please-1234567"),
 
-  TWILIO_ACCOUNT_SID: z.string().optional(),
-  TWILIO_AUTH_TOKEN: z.string().optional(),
-  TWILIO_VERIFY_SERVICE_SID: z.string().optional(),
-  // Demo/dev only: accept a fixed OTP (123456) and skip Twilio entirely.
-  // Ignored when NODE_ENV=production. Never enable in prod.
-  DEV_OTP_BYPASS: z
+  // Email OTP — the only authentication factor. There is no SMS provider and no
+  // fixed demo code: a code is generated per request, hashed at rest, and
+  // delivered over SMTP. The superRefine below makes a production deploy without
+  // working SMTP fail at startup rather than silently locking every user out.
+  EMAIL_OTP_TTL_SECONDS: z.coerce.number().int().positive().default(600),
+  EMAIL_OTP_LENGTH: z.coerce.number().int().min(4).max(8).default(6),
+  EMAIL_OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  EMAIL_OTP_LOCKOUT_MINUTES: z.coerce.number().int().positive().default(15),
+  EMAIL_OTP_RESEND_COOLDOWN_SECONDS: z.coerce.number().int().nonnegative().default(60),
+
+  // Marketing cron. Schedules are evaluated in CRON_TIMEZONE, so "10:00" means
+  // 10:00 for the customer regardless of where the container runs.
+  CRON_ENABLED: z
     .string()
     .optional()
-    .transform((v) => v === "true"),
+    .transform((v) => v !== "false"),
+  CRON_TIMEZONE: z.string().default("Asia/Kolkata"),
+  PUSH_QUIET_HOURS_START: z.coerce.number().int().min(0).max(23).default(22),
+  PUSH_QUIET_HOURS_END: z.coerce.number().int().min(0).max(23).default(8),
+  PUSH_MAX_PER_USER_PER_DAY: z.coerce.number().int().positive().default(3),
 
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),
@@ -59,12 +70,33 @@ const envSchema = z.object({
   MAIL_FROM: z.string().optional(),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().optional(),
+  // Explicit rather than inferred from `SMTP_PORT === 465`: providers differ on
+  // which ports speak implicit TLS, and guessing wrong fails the handshake with
+  // an error that looks nothing like a config problem.
+  SMTP_SECURE: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === "true")),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
 
   GOOGLE_GEOCODING_API_KEY: z.string().optional(),
   SLACK_WEBHOOK_URL: z.string().optional(),
   FCM_SERVICE_ACCOUNT_JSON: z.string().optional(),
+}).superRefine((v, ctx) => {
+  if (v.NODE_ENV !== "production") return;
+  // Email OTP is the only way into an account, so production must be able to
+  // actually deliver one. Without this guard `mail.service` would no-op on an
+  // unset SMTP_HOST and every login would hang on an OTP screen forever.
+  for (const key of ["SMTP_HOST", "SMTP_USER", "SMTP_PASS"]) {
+    if (!v[key]) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [key],
+        message: `${key} is required when NODE_ENV=production (email OTP is the only auth factor)`,
+      });
+    }
+  }
 });
 
 const parsed = envSchema.safeParse(process.env);

@@ -25,10 +25,17 @@ const pushTokenSchema = new Schema(
 const userSchema = new Schema(
   {
     _id: { type: String, default: newUserId },
-    phone: { type: String, required: true, unique: true, index: true, trim: true },
+    // Email is the identity and the only authentication factor — a user proves
+    // who they are with a code sent here and nothing else.
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
+    emailVerified: { type: Boolean, default: false },
+    // Collected at signup and printed on every order, but NOT an auth factor.
+    // Sparse-unique keeps a number from being claimed twice while still allowing
+    // the field to be absent.
+    phone: { type: String, default: null, unique: true, sparse: true, trim: true },
+    // Retained for API shape stability; nothing verifies a phone any more.
     phoneVerified: { type: Boolean, default: false },
     name: { type: String, default: null, trim: true },
-    email: { type: String, default: null, lowercase: true, trim: true, index: true, sparse: true },
     dob: { type: Date, default: null },
     gender: { type: String, enum: ["male", "female", "other", null], default: null },
     pincode: { type: String, default: null },
@@ -72,6 +79,7 @@ userSchema.methods.toPublicProfile = function () {
     id: this._id,
     name: this.name,
     email: this.email,
+    emailVerified: this.emailVerified,
     phone: this.phone,
     phoneVerified: this.phoneVerified,
     dob: this.dob,
@@ -83,6 +91,12 @@ userSchema.methods.toPublicProfile = function () {
     isProfileComplete: this.isProfileComplete,
     createdAt: this.createdAt,
   };
+};
+
+userSchema.statics.findByEmail = function (email) {
+  // Always normalized: the unique index is case-sensitive, so a raw lookup would
+  // miss "A@x.com" for a document stored as "a@x.com".
+  return this.findOne({ email: String(email ?? "").trim().toLowerCase() });
 };
 
 userSchema.statics.findByPhone = function (phone) {

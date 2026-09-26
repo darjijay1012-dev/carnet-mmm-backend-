@@ -142,16 +142,6 @@ router.post(
   }),
 );
 
-router.post(
-  "/twilio/status",
-  asyncHandler(async (req, res) => {
-    // Twilio uses its own X-Twilio-Signature header. We log here; real impl would verify
-    // the signature with the auth token. Twilio status callbacks are best-effort.
-    logger.info({ body: req.body }, "Twilio status callback");
-    return ok(res, { received: true });
-  }),
-);
-
 // HMAC helper kept here in case the operator wants to script signatures locally.
 export const _signRzpBody = (body, secret) =>
   createHmac("sha256", secret).update(body).digest("hex");

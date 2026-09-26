@@ -8,13 +8,18 @@ const meta = (req) => ({
   deviceId: req.client?.deviceId,
 });
 
-export const sendOtp = asyncHandler(async (req, res) => {
-  const data = await authService.sendOtp(req.body);
+export const requestEmailOtp = asyncHandler(async (req, res) => {
+  const data = await authService.requestEmailOtp(req.body);
   return created(res, data);
 });
 
-export const verifyOtp = asyncHandler(async (req, res) => {
-  const data = await authService.verifyOtp(req.body, meta(req));
+export const resendEmailOtp = asyncHandler(async (req, res) => {
+  const data = await authService.resendEmailOtp(req.body);
+  return created(res, data);
+});
+
+export const verifyEmailOtp = asyncHandler(async (req, res) => {
+  const data = await authService.verifyEmailOtp(req.body, meta(req));
   return ok(res, data);
 });
 

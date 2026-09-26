@@ -33,20 +33,23 @@ export const buildLimiter = ({ windowMs, limit, keyGenerator, name }) =>
   });
 
 // Per-endpoint presets (mirrors BACKEND_API.md §20)
-// send-otp: 3 sends per phone per 15 minutes (guest-first auth spec, Rule 5).
-export const sendOtpLimiter = buildLimiter({
+// Email OTP issuing: 5 per address per 15 minutes. Higher than the old SMS cap
+// of 3 because sending costs nothing here, but still low enough that the
+// endpoint can't be used to mail-bomb a third party's inbox.
+// Keyed on sessionId for resend, which has no `email` in its body.
+export const emailOtpRequestLimiter = buildLimiter({
   windowMs: 15 * 60 * 1000,
-  limit: 3,
-  keyGenerator: (req) => `otp-send:${req.body?.phone ?? req.ip}`,
-  name: "otp-send",
+  limit: 5,
+  keyGenerator: (req) => `otp-req:${req.body?.email ?? req.body?.sessionId ?? req.ip}`,
+  name: "otp-request",
 });
 
-// verify-otp request-level cap (the per-phone 5-attempt lockout is enforced by
-// OtpAttempt in the service layer; this limiter just blocks brute IP spam).
-export const verifyOtpLimiter = buildLimiter({
+// Verify request-level cap. The real brute-force defence is the 5-attempt
+// lockout on the EmailOtp document; this only blocks IP-level spam.
+export const emailOtpVerifyLimiter = buildLimiter({
   windowMs: 15 * 60 * 1000,
   limit: 20,
-  keyGenerator: (req) => `otp-verify:${req.body?.phone ?? req.ip}`,
+  keyGenerator: (req) => `otp-verify:${req.body?.email ?? req.ip}`,
   name: "otp-verify",
 });
 

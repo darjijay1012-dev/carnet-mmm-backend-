@@ -1,5 +1,4 @@
 import ApiError from "../../utils/ApiError.js";
-import { checkVerification } from "../../services/twilio.service.js";
 import { lookupPincode } from "../../services/pincode.service.js";
 import { uploadBuffer } from "../../services/s3.service.js";
 import User from "./user.model.js";
@@ -24,7 +23,9 @@ export const setupProfile = async (userId, payload) => {
 
   const geo = await lookupPincode(payload.pincode);
   user.name = payload.name;
-  if (payload.email !== undefined) user.email = payload.email;
+  // Email is not settable here — it is the account identity, established at
+  // signup and changeable only through its own verification flow.
+  if (payload.phone !== undefined) user.phone = payload.phone;
   user.pincode = payload.pincode;
   if (geo) {
     user.city = geo.city;
@@ -44,18 +45,23 @@ export const updateProfile = async (userId, payload) => {
   return user.toPublicProfile();
 };
 
-export const changePhone = async (userId, { newPhone, otp }) => {
+/**
+ * Update the mobile number on an already-authenticated account.
+ *
+ * No OTP: the phone is a delivery/contact detail, not a credential, so there is
+ * nothing to prove by verifying it. The caller is already holding a valid
+ * access token, which is the only claim that matters here. The uniqueness check
+ * stays so one number can't be attached to two accounts.
+ */
+export const changePhone = async (userId, { newPhone }) => {
   const existing = await User.findByPhone(newPhone);
   if (existing && existing._id !== userId) {
     throw ApiError.conflict("PHONE_IN_USE", "This phone number is already linked to another account");
   }
-  const result = await checkVerification(newPhone, otp);
-  if (!result.approved) throw ApiError.badRequest("INVALID_OTP", "Invalid OTP", { field: "otp" });
 
   const user = await User.findById(userId);
   if (!user) throw ApiError.notFound("USER_NOT_FOUND");
   user.phone = newPhone;
-  user.phoneVerified = true;
   await user.save();
   return user.toPublicProfile();
 };

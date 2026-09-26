@@ -1,0 +1,245 @@
+import mongoose from "mongoose";
+import logger from "../config/logger.js";
+import Order from "../modules/order/order.model.js";
+import Product from "../modules/product/product.model.js";
+import User from "../modules/user/user.model.js";
+import Settings from "../modules/admin/models/settings.model.js";
+import {
+  createAdminNotification,
+  dispatchDuePushNotifications,
+} from "../modules/admin/notifications/notifications.service.js";
+import { sendMail } from "../services/mail.service.js";
+import { dailySalesDigest as digestTemplate } from "../services/emailTemplates.js";
+
+const t = (op) => mongoose.trusted(op);
+const MS_MIN = 60 * 1000;
+const INR = (n) => `₹${Number(n ?? 0).toLocaleString("en-IN")}`;
+
+// Only alert on orders placed after boot, so a restart doesn't replay the whole
+// order history into the admin bell.
+let lastOrderCheck = new Date();
+
+/** Deliver admin-composed pushes whose scheduled time has arrived. */
+export const scheduledPushDispatch = {
+  key: "scheduled-push-dispatch",
+  title: "Dispatch scheduled pushes",
+  description: "Delivers admin-composed notifications at their scheduled time.",
+  schedule: "* * * * *",
+  category: "operations",
+  defaultEnabled: true,
+  async handler() {
+    const dispatched = await dispatchDuePushNotifications();
+    return { affected: dispatched };
+  },
+};
+
+/** Raise an admin bell alert for each newly placed order. */
+export const newOrderAlerts = {
+  key: "new-order-alerts",
+  title: "New order alerts",
+  description: "Raises an admin notification for every newly placed order.",
+  schedule: "* * * * *",
+  category: "operations",
+  defaultEnabled: true,
+  async handler() {
+    const since = lastOrderCheck;
+    const now = new Date();
+    const orders = await Order.find({
+      placedAt: t({ $gt: since, $lte: now }),
+      status: t({ $ne: "pending_payment" }),
+    })
+      .sort({ placedAt: 1 })
+      .limit(50)
+      .lean();
+
+    for (const o of orders) {
+      await createAdminNotification({
+        type: "order",
+        title: `New order ${o.orderNumber ?? o._id}`,
+        message: `${o.address?.name ?? "Customer"} · ${INR(o.total)} · ${(o.items ?? []).length} item(s)`,
+        link: `/orders/${o.orderNumber ?? o._id}`,
+        severity: "info",
+        dedupeKey: `order-${o._id}`,
+        meta: { orderId: o._id, total: o.total },
+      });
+    }
+    lastOrderCheck = now;
+    return { affected: orders.length };
+  },
+};
+
+/** Flag products at or below their low-stock threshold. */
+export const lowStockScan = {
+  key: "low-stock-scan",
+  title: "Low stock scan",
+  description: "Alerts the admin when a product hits its low-stock threshold.",
+  schedule: "*/15 * * * *",
+  category: "operations",
+  defaultEnabled: true,
+  async handler() {
+    const low = await Product.find({
+      isActive: true,
+      $expr: { $lte: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] },
+    })
+      .select("name stock lowStockThreshold")
+      .limit(100)
+      .lean();
+
+    // Deduped per product per calendar day so the bell isn't refilled each tick.
+    const day = new Date().toISOString().slice(0, 10);
+    let raised = 0;
+    for (const p of low) {
+      const isOut = (p.stock ?? 0) <= 0;
+      const created = await createAdminNotification({
+        type: "low_stock",
+        title: isOut ? `Out of stock: ${p.name}` : `Low stock: ${p.name}`,
+        message: isOut
+          ? "This product is out of stock — restock to keep it sellable."
+          : `Only ${p.stock} left (threshold ${p.lowStockThreshold ?? 5}).`,
+        link: "/inventory",
+        severity: isOut ? "error" : "warning",
+        dedupeKey: `low-stock-${p._id}-${day}`,
+        meta: { productId: p._id, stock: p.stock },
+      });
+      if (created) raised += 1;
+    }
+    return { affected: raised };
+  },
+};
+
+/**
+ * Cancel orders that were created for an online payment which never completed,
+ * and put the stock back.
+ *
+ * Without this, an abandoned Razorpay checkout holds its items out of the
+ * sellable pool indefinitely — the stock was decremented when the order was
+ * created, and nothing ever gave it back.
+ */
+export const expireStalePayments = {
+  key: "expire-stale-payments",
+  title: "Expire stale payments",
+  description: "Cancels unpaid online orders after 30 minutes and restocks their items.",
+  schedule: "*/10 * * * *",
+  category: "maintenance",
+  defaultEnabled: true,
+  async handler({ params = {} }) {
+    const minutes = params.minutes ?? 30;
+    const cutoff = new Date(Date.now() - minutes * MS_MIN);
+
+    const stale = await Order.find({
+      status: "pending_payment",
+      placedAt: t({ $lt: cutoff }),
+    })
+      .limit(100)
+      .lean();
+    if (!stale.length) return { affected: 0 };
+
+    for (const order of stale) {
+      // Restock first: if the status update then fails the job retries and the
+      // dedupe is the status filter itself, so a double-restock is impossible
+      // only once the status has actually changed. Order matters here.
+      for (const item of order.items ?? []) {
+        if (item.variantId) {
+          await Product.updateOne(
+            { _id: item.productId, "variants._id": item.variantId },
+            { $inc: { "variants.$.stock": item.qty, salesCount: -item.qty } },
+          );
+        } else {
+          await Product.updateOne(
+            { _id: item.productId },
+            { $inc: { stock: item.qty, salesCount: -item.qty } },
+          );
+        }
+      }
+      await Order.updateOne(
+        { _id: order._id, status: "pending_payment" },
+        {
+          $set: {
+            status: "cancelled",
+            cancelReason: "Payment not completed",
+            "payment.status": "cancelled",
+          },
+          $push: {
+            timeline: { code: "cancelled", label: "Cancelled — payment not completed", at: new Date(), done: true },
+          },
+        },
+      );
+    }
+    logger.info({ count: stale.length }, "Expired stale pending-payment orders.");
+    return { affected: stale.length };
+  },
+};
+
+/**
+ * Drop device tokens FCM has rejected. A token stays on the user document
+ * forever once the app is uninstalled, so every broadcast keeps paying to send
+ * to addresses that can never receive.
+ */
+export const pushTokenCleanup = {
+  key: "push-token-cleanup",
+  title: "Push token cleanup",
+  description: "Removes device tokens that FCM reported as unregistered or invalid.",
+  schedule: "0 3 * * 0",
+  category: "maintenance",
+  defaultEnabled: true,
+  async handler({ params = {} }) {
+    const maxAgeDays = params.maxAgeDays ?? 270;
+    const cutoff = new Date(Date.now() - maxAgeDays * 24 * 60 * 60 * 1000);
+    // Age-based pruning only. Removing tokens on a specific FCM failure code
+    // needs sendPush to report per-token results, which it does not yet — it
+    // returns aggregate counts. Until then, a token untouched for nine months
+    // is the best available signal that the install is gone.
+    const res = await User.updateMany(
+      { "pushTokens.addedAt": t({ $lt: cutoff }) },
+      { $pull: { pushTokens: { addedAt: t({ $lt: cutoff }) } } },
+    );
+    return { affected: res.modifiedCount ?? 0 };
+  },
+};
+
+/** Email the store owner a summary of the day's trading. */
+export const dailySalesDigest = {
+  key: "daily-sales-digest",
+  title: "Daily sales digest email",
+  description: "Emails the day's order and revenue totals to the store email address.",
+  schedule: "30 21 * * *",
+  category: "operations",
+  defaultEnabled: true,
+  async handler() {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(start.getTime() + 24 * 60 * MS_MIN);
+
+    const [totals, pending, top] = await Promise.all([
+      Order.aggregate([
+        { $match: { placedAt: { $gte: start, $lt: end }, status: { $ne: "cancelled" } } },
+        { $group: { _id: null, orders: { $sum: 1 }, revenue: { $sum: "$total" } } },
+      ]),
+      Order.countDocuments({ status: t({ $in: ["placed", "confirmed"] }) }),
+      Order.aggregate([
+        { $match: { placedAt: { $gte: start, $lt: end }, status: { $ne: "cancelled" } } },
+        { $unwind: "$items" },
+        { $group: { _id: "$items.name", qty: { $sum: "$items.qty" } } },
+        { $sort: { qty: -1 } },
+        { $limit: 5 },
+      ]),
+    ]);
+
+    const settings = await Settings.findById("GLOBAL").lean();
+    const to = settings?.general?.storeEmail;
+    if (!to) return { affected: 0, detail: { skipped: "no storeEmail configured" } };
+
+    const t0 = totals[0] ?? { orders: 0, revenue: 0 };
+    await sendMail({
+      to,
+      ...digestTemplate({
+        date: start.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }),
+        orders: t0.orders,
+        revenue: t0.revenue,
+        pending,
+        topProducts: top.map((p) => ({ name: p._id, qty: p.qty })),
+      }),
+    });
+    return { affected: 1, detail: { orders: t0.orders, revenue: t0.revenue } };
+  },
+};
