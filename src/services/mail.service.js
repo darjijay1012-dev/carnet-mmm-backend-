@@ -14,6 +14,24 @@ const getTransporter = () => {
     // Explicit when set; fall back to the port convention only as a guess.
     secure: env.SMTP_SECURE ?? env.SMTP_PORT === 465,
     auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASS } : undefined,
+
+    // Reuse connections. The OTP path sends one mail per signup/login attempt,
+    // and without a pool each one pays a fresh TCP + TLS handshake + AUTH to
+    // the provider before the first byte of the message moves.
+    pool: true,
+    maxConnections: 3,
+
+    // Nodemailer's defaults here are connectionTimeout 2 min, greetingTimeout
+    // 30 s and socketTimeout 10 min. The OTP send is awaited inline (see
+    // emailOtp.service.js), so those defaults let one unreachable SMTP host
+    // hold an HTTP request open for minutes — far past the app's 20 s client
+    // timeout, which is why a blocked outbound SMTP port surfaced in the app
+    // as "The request timed out" with no server-side error at all.
+    // These values are deliberately shorter than that client timeout so a
+    // failure comes back as a real, reportable error instead of a hang.
+    connectionTimeout: 8000,
+    greetingTimeout: 5000,
+    socketTimeout: 10000,
   });
   return transporter;
 };
