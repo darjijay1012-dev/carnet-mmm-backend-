@@ -3,14 +3,14 @@ import ApiError from "../../utils/ApiError.js";
 import Product from "../product/product.model.js";
 import { evaluateCoupon } from "../coupon/coupon.service.js";
 import Cart from "./cart.model.js";
+import { deliveryFor } from "../admin/settings/storeSettings.js";
 
 // `sanitizeFilter: true` (config/database.js) wraps raw operator objects like
 // `{ $in: [...] }` in `$eq`, which breaks an `_id` lookup. mongoose.trusted()
 // marks the operator as safe so the $in query runs as intended.
 const idIn = (ids) => mongoose.trusted({ $in: ids });
 
-const DELIVERY_FEE = 40;
-const FREE_DELIVERY_AT = 500;
+// Delivery fee and free-delivery threshold come from Settings → Shipping.
 
 const getOrCreateCart = async (userId) => {
   const cart = await Cart.findOne({ userId });
@@ -46,7 +46,7 @@ const buildLine = (product, item) => {
 
 const buildSummary = async (lines, appliedCouponCode, userId) => {
   const subtotal = lines.reduce((s, l) => s + l.lineTotal, 0);
-  const delivery = subtotal >= FREE_DELIVERY_AT || subtotal === 0 ? 0 : DELIVERY_FEE;
+  const delivery = await deliveryFor(subtotal);
 
   let discount = 0;
   let coupon = null;

@@ -24,6 +24,13 @@ export const resetPasswordSchema = z.object({
   newPassword: z.string().min(8).max(128),
 });
 
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(128),
+  newPassword: z.string().min(8, "Password must be at least 8 characters").max(128),
+  // Lets the server keep this browser signed in while signing out the others.
+  refreshToken: z.string().optional(),
+});
+
 export const refreshSchema = z.object({
   refreshToken: z.string().trim().min(20),
 });

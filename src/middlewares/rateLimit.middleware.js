@@ -2,6 +2,7 @@ import rateLimit from "express-rate-limit";
 import RedisStore from "rate-limit-redis";
 import { getRedis } from "../config/redis.js";
 import ApiError from "../utils/ApiError.js";
+import { peekStoreSettings } from "../modules/admin/settings/storeSettings.js";
 
 const handler = (_req, _res, next) =>
   next(ApiError.tooMany("RATE_LIMITED", "Too many requests, please slow down."));
@@ -76,8 +77,10 @@ export const invoiceLimiter = buildLimiter({
   name: "invoice",
 });
 
+// Settings → Advanced → "API rate limit". Read from the settings cache on each
+// request (no DB round-trip); the default mirrors the old fixed value.
 export const defaultUserLimiter = buildLimiter({
   windowMs: 60 * 1000,
-  limit: 240,
+  limit: () => Number(peekStoreSettings().advanced?.apiRateLimit) || 240,
   name: "default",
 });

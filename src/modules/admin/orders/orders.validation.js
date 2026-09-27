@@ -61,3 +61,5 @@ export const invoiceEmailSchema = z.object({
     .refine((v) => v === undefined || z.string().email().safeParse(v).success, "Enter a valid email address"),
   message: z.string().trim().max(1000).optional().nullable(),
 });
+
+export const shipmentActionSchema = z.object({ action: z.enum(["create", "pickup", "label"]) });

@@ -1,5 +1,5 @@
 import env from "../../../config/env.js";
-import Settings, { DEFAULT_SETTINGS } from "../models/settings.model.js";
+import { getStoreSettings, invalidate as invalidateStoreSettings } from "./storeSettings.js";
 
 /**
  * The single authority on which payment methods a customer may use.
@@ -14,20 +14,10 @@ import Settings, { DEFAULT_SETTINGS } from "../models/settings.model.js";
  * re-reading Settings and re-deriving the rules.
  */
 
-const CACHE_TTL_MS = 60 * 1000;
-let cache = { at: 0, value: null };
+/** Kept for existing callers; settings are cached in storeSettings.js now. */
+export const invalidate = () => invalidateStoreSettings();
 
-export const invalidate = () => {
-  cache = { at: 0, value: null };
-};
-
-export const getPaymentSettings = async () => {
-  if (cache.value && Date.now() - cache.at < CACHE_TTL_MS) return cache.value;
-  const doc = await Settings.findById("GLOBAL").lean();
-  const value = { ...DEFAULT_SETTINGS.payments, ...(doc?.payments ?? {}) };
-  cache = { at: Date.now(), value };
-  return value;
-};
+export const getPaymentSettings = async () => (await getStoreSettings()).payments;
 
 const inr = (n) => `₹${Number(n ?? 0).toLocaleString("en-IN")}`;
 
@@ -60,9 +50,10 @@ export const resolvePaymentPolicy = async ({ orderTotal = null, pincode = null }
   let onlineReason = null;
   if (mode === "cod_only") {
     onlineReason = s.onlineDisabledMessage;
-  } else if (!s.razorpayEnabled && !env.RAZORPAY_KEY_ID) {
-    // Offering a method that cannot complete is worse than hiding it — the
-    // customer would reach the gateway and hit an opaque failure.
+  } else if (s.razorpayEnabled === false || !env.RAZORPAY_KEY_ID) {
+    // The admin switched online payment off, or the server has no Razorpay
+    // credentials. Offering a method that cannot complete is worse than hiding
+    // it — the customer would reach the gateway and hit an opaque failure.
     onlineReason = s.onlineDisabledMessage;
   }
 

@@ -66,6 +66,8 @@ const envSchema = z.object({
   // Leave unset to use real AWS S3.
   S3_ENDPOINT: z.string().optional(),
   CDN_BASE_URL: z.string().optional(),
+  // Admin panel origin, for links in admin invite / password-reset emails.
+  ADMIN_APP_URL: z.string().url().default("https://carnet-mmm-admin.vercel.app"),
 
   MAIL_FROM: z.string().optional(),
   SMTP_HOST: z.string().optional(),

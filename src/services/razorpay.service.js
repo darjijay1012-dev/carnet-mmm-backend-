@@ -18,6 +18,27 @@ const getClient = () => {
 
 export const isConfigured = () => Boolean(getClient());
 
+/** `test` / `live` from the key prefix, or null when unconfigured. */
+export const keyMode = () => {
+  const id = env.RAZORPAY_KEY_ID ?? "";
+  if (id.startsWith("rzp_live_")) return "live";
+  if (id.startsWith("rzp_test_")) return "test";
+  return id ? "unknown" : null;
+};
+
+/** Authenticated no-op call proving the key id + secret pair is valid. */
+export const testConnection = async () => {
+  const rzp = getClient();
+  if (!rzp) return { ok: false, error: "RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET are not set on the server" };
+  try {
+    await rzp.orders.all({ count: 1 });
+    return { ok: true, message: `Razorpay credentials valid (${keyMode()} mode)` };
+  } catch (err) {
+    const detail = err?.error?.description ?? err?.message ?? "request failed";
+    return { ok: false, error: `Razorpay rejected the credentials: ${detail}` };
+  }
+};
+
 export const createOrder = async ({ amountInPaise, currency = "INR", receipt, notes = {} }) => {
   const rzp = getClient();
   if (!rzp) {

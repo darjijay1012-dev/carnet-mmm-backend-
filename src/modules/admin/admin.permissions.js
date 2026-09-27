@@ -4,6 +4,11 @@
  */
 export const PERMISSION_CATALOG = [
   {
+    group: "Dashboard",
+    scope: "dashboard",
+    items: [{ key: "dashboard:read", label: "View dashboard (sales, recent orders)" }],
+  },
+  {
     group: "Orders",
     scope: "orders",
     items: [
@@ -130,14 +135,9 @@ export const PERMISSION_CATALOG = [
       { key: "zones:write", label: "Manage delivery zones" },
     ],
   },
-  {
-    group: "Admin Users",
-    scope: "admin-users",
-    items: [
-      { key: "admin-users:read", label: "View admin users" },
-      { key: "admin-users:write", label: "Manage admin users (Super Admin)" },
-    ],
-  },
+  // Admin Users is deliberately absent: managing admins is Super-Admin-only
+  // (adminUsers.routes.js uses requireSuperAdmin), so a grantable key for it
+  // would be a checkbox that does nothing.
   {
     group: "Settings",
     scope: "settings",
@@ -149,3 +149,66 @@ export const PERMISSION_CATALOG = [
 ];
 
 export const ALL_PERMISSION_KEYS = PERMISSION_CATALOG.flatMap((g) => g.items.map((i) => i.key));
+
+/**
+ * Roles are presets, not hard limits: a new admin starts with their role's
+ * permissions, and the Super Admin can then tick/untick individual keys.
+ * Admin Users and Automation stay Super-Admin-only regardless.
+ *
+ * An admin whose stored `permissions` is empty gets the preset for their role
+ * (see effectivePermissions). That is what makes admins created before
+ * presets existed — all of whom were saved with [] — usable immediately.
+ */
+const keys = (...scopes) => ALL_PERMISSION_KEYS.filter((k) => scopes.includes(k.split(":")[0]));
+
+export const ROLE_PRESETS = {
+  "Super Admin": {
+    description: "Everything, including admin users, automation and all settings.",
+    permissions: ["*"],
+  },
+  Admin: {
+    description: "Runs the store day to day: everything except admin users and changing settings.",
+    permissions: ALL_PERMISSION_KEYS.filter((k) => k !== "settings:write"),
+  },
+  "Order Manager": {
+    description: "Orders, returns, COD, delivery and customer messages.",
+    permissions: [
+      "dashboard:read",
+      ...keys("orders", "returns", "cod", "delivery", "inbox"),
+      "customers:read",
+      "products:read",
+      "inventory:read",
+      "payments:read",
+      "zones:read",
+    ],
+  },
+  "Catalogue Manager": {
+    description: "Products, categories, stock, banners, coupons and reviews.",
+    permissions: ["dashboard:read", ...keys("products", "categories", "inventory", "banners", "coupons", "reviews"), "analytics:read"],
+  },
+  Support: {
+    description: "Answers customers: inbox, reviews, and read-only orders and returns.",
+    permissions: ["orders:read", "returns:read", "returns:write", "customers:read", "products:read", ...keys("inbox", "reviews")],
+  },
+  "Delivery Agent": {
+    description: "Delivery tracking only.",
+    permissions: ["orders:read", ...keys("delivery")],
+  },
+};
+
+export const ADMIN_ROLES = Object.keys(ROLE_PRESETS);
+
+/** Permissions actually in force for an admin. */
+export const effectivePermissions = (admin) => {
+  if (!admin) return [];
+  if (admin.role === "Super Admin") return ["*"];
+  if (Array.isArray(admin.permissions) && admin.permissions.length) return admin.permissions;
+  return ROLE_PRESETS[admin.role]?.permissions ?? [];
+};
+
+/** Same matching as requirePerms: exact key, `scope:*`, or `*`. */
+export const hasPermission = (granted, need) => {
+  if (granted.includes("*") || granted.includes(need)) return true;
+  const [scope] = need.split(":");
+  return granted.includes(`${scope}:*`);
+};

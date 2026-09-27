@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { ulid } from "ulid";
+import { getStoreSettings } from "../settings/storeSettings.js";
 
 const { Schema } = mongoose;
 
@@ -37,6 +38,10 @@ export const writeAudit = async ({
   meta = null,
 }) => {
   try {
+    // Settings → Advanced → "Audit log enabled". Changes to that switch itself
+    // are always recorded, so turning auditing off leaves a trace.
+    const { advanced } = await getStoreSettings();
+    if (advanced.auditLogEnabled === false && action !== "settings.update") return;
     await AuditLog.create({
       actorId: req?.admin?.id ?? null,
       actorName: req?.admin?.name ?? null,

@@ -2,6 +2,7 @@ import { Router } from "express";
 import asyncHandler from "../../utils/asyncHandler.js";
 import { ok } from "../../utils/ApiResponse.js";
 import { publicPaymentConfig } from "../admin/settings/paymentPolicy.js";
+import { getStoreSettings } from "../admin/settings/storeSettings.js";
 import AppConfig from "./appConfig.model.js";
 
 const router = Router();
@@ -9,12 +10,14 @@ const router = Router();
 router.get(
   "/",
   asyncHandler(async (_req, res) => {
-    const [cfg, payments] = await Promise.all([
+    const [cfg, payments, settings] = await Promise.all([
       AppConfig.findOne({ key: "default" })
         .lean()
         .then(async (doc) => doc ?? (await AppConfig.create({ key: "default" })).toObject()),
       publicPaymentConfig(),
+      getStoreSettings(),
     ]);
+    const { general, shipping } = settings;
 
     // 60s, not the 5 minutes this used to cache for: an admin switching the
     // store to prepaid-only expects the app to follow within a minute, not to
@@ -24,7 +27,11 @@ router.get(
     return ok(res, {
       minSupportedVersion: cfg.minSupportedVersion,
       forceUpdate: cfg.forceUpdate,
-      maintenance: cfg.maintenance,
+      // The admin panel's Maintenance Mode switch (Settings → Advanced) wins;
+      // the legacy AppConfig flag still works if set directly in the DB.
+      maintenance: general.maintenanceMode
+        ? { active: true, message: general.maintenanceMessage }
+        : cfg.maintenance,
       featureFlags: cfg.featureFlags,
       limits: {
         ...cfg.limits,
@@ -33,6 +40,10 @@ router.get(
         // stale AppConfig value it used to carry. Remove once those builds age
         // out; `payments.codMaxOrder` below is the real field.
         codLimit: payments.codMaxOrder,
+        // Settings → Shipping. The guest cart prices delivery from these so its
+        // totals match what the server charges after sign-in.
+        freeDeliveryAbove: shipping.freeShippingThreshold,
+        deliveryFee: shipping.deliveryFee,
       },
       payments,
       store: cfg.store,

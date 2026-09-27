@@ -8,6 +8,7 @@ import {
   otpRequestSchema,
   otpVerifySchema,
   refreshSchema,
+  changePasswordSchema,
   resetPasswordSchema,
 } from "./auth.validation.js";
 
@@ -21,5 +22,6 @@ router.post("/reset-password", validate({ body: resetPasswordSchema }), ctl.rese
 router.post("/refresh", validate({ body: refreshSchema }), ctl.refresh);
 router.post("/logout", requireAdmin, ctl.logout);
 router.get("/me", requireAdmin, ctl.me);
+router.post("/change-password", requireAdmin, validate({ body: changePasswordSchema }), ctl.changePassword);
 
 export default router;

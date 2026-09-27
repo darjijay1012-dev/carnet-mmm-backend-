@@ -10,6 +10,9 @@ import {
 } from "../modules/admin/notifications/notifications.service.js";
 import { sendMail } from "../services/mail.service.js";
 import { dailySalesDigest as digestTemplate } from "../services/emailTemplates.js";
+import { getStoreSettings } from "../modules/admin/settings/storeSettings.js";
+import { lowStockAlert } from "../services/emailTemplates.js";
+import { syncTracking } from "../modules/order/shipping.service.js";
 
 const t = (op) => mongoose.trusted(op);
 const MS_MIN = 60 * 1000;
@@ -68,6 +71,22 @@ export const newOrderAlerts = {
   },
 };
 
+/** Pull Shiprocket tracking into order status (Settings → Shipping). */
+export const shiprocketTrackingSync = {
+  key: "shiprocket-tracking-sync",
+  title: "Shiprocket tracking sync",
+  description: "Moves orders to Shipped / Out for Delivery / Delivered from Shiprocket tracking and notifies the customer.",
+  schedule: "*/30 * * * *",
+  category: "operations",
+  defaultEnabled: true,
+  async handler() {
+    const { shipping } = await getStoreSettings();
+    if (!shipping.shiprocketEnabled || !shipping.autoSyncTracking) return { affected: 0, skipped: "disabled in settings" };
+    const r = await syncTracking();
+    return { affected: r.updated, synced: r.synced, errors: r.errors.length };
+  },
+};
+
 /** Flag products at or below their low-stock threshold. */
 export const lowStockScan = {
   key: "low-stock-scan",
@@ -88,6 +107,7 @@ export const lowStockScan = {
     // Deduped per product per calendar day so the bell isn't refilled each tick.
     const day = new Date().toISOString().slice(0, 10);
     let raised = 0;
+    const newlyRaised = [];
     for (const p of low) {
       const isOut = (p.stock ?? 0) <= 0;
       const created = await createAdminNotification({
@@ -101,7 +121,19 @@ export const lowStockScan = {
         dedupeKey: `low-stock-${p._id}-${day}`,
         meta: { productId: p._id, stock: p.stock },
       });
-      if (created) raised += 1;
+      if (created) {
+        raised += 1;
+        newlyRaised.push(p);
+      }
+    }
+
+    // Settings → Notifications → "Low stock alert email". Same dedupe as the
+    // bell: a product is emailed at most once per day.
+    if (newlyRaised.length) {
+      const { notifications, general } = await getStoreSettings();
+      if (notifications.lowStockAlertEmail && general.storeEmail) {
+        await sendMail({ to: general.storeEmail, ...lowStockAlert({ products: newlyRaised }) });
+      }
     }
     return { affected: raised };
   },

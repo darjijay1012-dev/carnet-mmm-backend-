@@ -9,6 +9,7 @@ import {
   exportSchema,
   internalNoteSchema,
   invoiceEmailSchema,
+  shipmentActionSchema,
   listOrdersSchema,
   updateStatusSchema,
 } from "./orders.validation.js";
@@ -32,6 +33,7 @@ router.post(
   validate({ body: invoiceEmailSchema }),
   ctl.invoiceEmail,
 );
+router.post("/:id/shipment", requirePerms("orders:write"), validate({ body: shipmentActionSchema }), ctl.shipmentAction);
 router.post("/:id/cancel", requirePerms("orders:write"), validate({ body: cancelOrderSchema }), ctl.cancel);
 
 export default router;

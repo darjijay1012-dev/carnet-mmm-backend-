@@ -7,6 +7,7 @@ import { advanceTimeline } from "../../order/timeline.util.js";
 import { notifyOrderStatus } from "../../order/orderNotify.js";
 import { writeAudit } from "../models/auditLog.model.js";
 import { courierLabel } from "../../../services/couriers.js";
+import { syncTracking } from "../../order/shipping.service.js";
 
 const toDelivery = (o) => ({
   orderId: o.orderNumber ?? o._id,
@@ -113,9 +114,9 @@ export const assign = async (orderId, { agentId }, req) => {
   return toDelivery(doc.toObject());
 };
 
+/** Pull courier status for in-flight orders now (same as the cron job). */
 export const syncShiprocket = async (req) => {
-  // Stub: real implementation pulls AWB and tracking updates from Shiprocket
-  // (see services/shiprocket.service.js) and patches orders accordingly.
-  await writeAudit({ req, action: "delivery.sync_shiprocket", resource: "system" });
-  return { synced: 0, errors: [], note: "Shiprocket sync stub — wire shiprocket.service.js for real updates" };
+  const result = await syncTracking();
+  await writeAudit({ req, action: "delivery.sync_shiprocket", resource: "system", meta: result });
+  return result;
 };

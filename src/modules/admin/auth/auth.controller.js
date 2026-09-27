@@ -32,3 +32,7 @@ export const resetPassword = asyncHandler(async (req, res) =>
 export const otpRequest = asyncHandler(async (_req, res) => ok(res, await svc.requestOtp()));
 
 export const otpVerify = asyncHandler(async (_req, res) => ok(res, await svc.verifyOtp()));
+
+export const changePassword = asyncHandler(async (req, res) =>
+  ok(res, await svc.changePassword(req.admin.id, req.body, req.body.refreshToken)),
+);

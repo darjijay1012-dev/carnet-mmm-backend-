@@ -1,40 +1,131 @@
 import logger from "../config/logger.js";
 import env from "../config/env.js";
+import { open } from "../utils/secretBox.js";
+import { getStoreSettings } from "../modules/admin/settings/storeSettings.js";
 
 /**
- * Shiprocket integration:
- *   1. POST /v1/external/auth/login          → token (cached ~1h)
- *   2. POST /v1/external/orders/create/adhoc → shipment_id / awb_code
- *   3. GET  /v1/external/courier/track/awb/:awb → tracking
+ * Shiprocket API client (https://apidocs.shiprocket.in).
  *
- * When SHIPROCKET_EMAIL / SHIPROCKET_PASSWORD are not configured the real call
- * is skipped (a warning is logged) so local/dev servers keep working.
+ *   POST /auth/login                      → bearer token (valid 10 days; cached 1h)
+ *   GET  /settings/company/pickup         → pickup locations on the account
+ *   POST /orders/create/adhoc             → order_id + shipment_id
+ *   POST /courier/assign/awb              → AWB + courier (auto-selected)
+ *   POST /courier/generate/pickup         → pickup scheduled
+ *   POST /courier/generate/label          → label PDF URL
+ *   POST /orders/cancel                   → cancel on Shiprocket
+ *   GET  /courier/track/awb/:awb          → tracking
+ *
+ * Credentials come from Settings → Shipping (entered in the admin panel,
+ * password encrypted at rest), falling back to SHIPROCKET_EMAIL /
+ * SHIPROCKET_PASSWORD in the environment. Without either, every call is a
+ * no-op that says so, so local servers keep working.
  */
 const SHIPROCKET_BASE = "https://apiv2.shiprocket.in/v1/external";
-const PICKUP_LOCATION = process.env.SHIPROCKET_PICKUP_LOCATION || "Primary";
 
-let cachedToken = null;
-let cachedAt = 0;
-
-const authed = async () => {
-  if (!env.SHIPROCKET_EMAIL || !env.SHIPROCKET_PASSWORD) return null;
-  if (cachedToken && Date.now() - cachedAt < 60 * 60 * 1000) return cachedToken;
-  try {
-    const res = await fetch(`${SHIPROCKET_BASE}/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: env.SHIPROCKET_EMAIL, password: env.SHIPROCKET_PASSWORD }),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    cachedToken = data.token;
-    cachedAt = Date.now();
-    return cachedToken;
-  } catch (err) {
-    logger.warn({ err }, "Shiprocket auth failed");
-    return null;
+/** Credentials in effect, and where they came from. */
+export const getCredentials = async () => {
+  const { shipping } = await getStoreSettings();
+  const password = open(shipping.shiprocketPasswordSealed);
+  if (shipping.shiprocketEmail && password) {
+    return { email: shipping.shiprocketEmail, password, source: "settings" };
   }
+  if (shipping.shiprocketEmail && shipping.shiprocketPasswordSealed && !password) {
+    logger.warn("Stored Shiprocket password could not be decrypted (JWT_SECRET changed?); re-enter it in Settings");
+  }
+  if (env.SHIPROCKET_EMAIL && env.SHIPROCKET_PASSWORD) {
+    return { email: env.SHIPROCKET_EMAIL, password: env.SHIPROCKET_PASSWORD, source: "env" };
+  }
+  return null;
+};
+
+export const isShiprocketConfigured = async () => Boolean(await getCredentials());
+
+let tokenCache = { email: null, token: null, at: 0 };
+export const resetTokenCache = () => {
+  tokenCache = { email: null, token: null, at: 0 };
+};
+
+const login = async (creds) => {
+  const res = await fetch(`${SHIPROCKET_BASE}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: creds.email, password: creds.password }),
+    signal: AbortSignal.timeout(10000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.token) {
+    const err = new Error(data?.message || `Shiprocket login failed (HTTP ${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return data.token;
+};
+
+const token = async () => {
+  const creds = await getCredentials();
+  if (!creds) return null;
+  if (tokenCache.token && tokenCache.email === creds.email && Date.now() - tokenCache.at < 60 * 60 * 1000) {
+    return tokenCache.token;
+  }
+  const t = await login(creds);
+  tokenCache = { email: creds.email, token: t, at: Date.now() };
+  return t;
+};
+
+/** Authenticated call. Throws with Shiprocket's own message on failure. */
+const api = async (method, path, body, { timeout = 15000 } = {}) => {
+  const t = await token();
+  if (!t) {
+    const err = new Error("Shiprocket is not connected. Add your Shiprocket login in Settings → Shipping.");
+    err.code = "SHIPROCKET_NOT_CONFIGURED";
+    throw err;
+  }
+  const res = await fetch(`${SHIPROCKET_BASE}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${t}` },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(timeout),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) resetTokenCache();
+  if (!res.ok) {
+    const detail =
+      data?.message ||
+      (data?.errors ? Object.values(data.errors).flat().join("; ") : null) ||
+      `HTTP ${res.status}`;
+    const err = new Error(`Shiprocket: ${detail}`);
+    err.status = res.status;
+    err.response = data;
+    throw err;
+  }
+  return data;
+};
+
+/** Log in with the configured credentials; the admin "Test" button. */
+export const testConnection = async (override = null) => {
+  const creds = override ?? (await getCredentials());
+  if (!creds) {
+    return { ok: false, error: "Shiprocket is not connected. Enter your Shiprocket login email and password." };
+  }
+  try {
+    resetTokenCache();
+    await login(creds);
+    return { ok: true, message: `Shiprocket login succeeded as ${creds.email}` };
+  } catch (err) {
+    return { ok: false, error: err.message || "Shiprocket rejected the credentials or is unreachable" };
+  }
+};
+
+/** Pickup addresses configured on the Shiprocket account. */
+export const listPickupLocations = async () => {
+  const data = await api("GET", "/settings/company/pickup");
+  const rows = data?.data?.shipping_address ?? [];
+  return rows.map((r) => ({
+    name: r.pickup_location,
+    address: [r.address, r.address_2, r.city, r.state, r.pin_code].filter(Boolean).join(", "),
+    phone: r.phone ?? null,
+    primary: Boolean(r.is_primary_location),
+  }));
 };
 
 const splitName = (full) => {
@@ -51,113 +142,134 @@ const formatOrderDate = (d) => {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
 };
 
-const buildAdhocPayload = (order) => {
+/** Shiprocket expects a 10-digit Indian mobile without +91. */
+const localPhone = (p) => String(p ?? "").replace(/\D/g, "").slice(-10);
+
+const buildAdhocPayload = (order, shipping, customerEmail) => {
   const addr = order.address ?? {};
   const { first, last } = splitName(addr.name);
   const isCod = order.payment?.method === "cod";
 
-  const items = (order.items ?? []).map((it) => ({
-    name: it.name,
-    sku: it.sku || it.variantId || it.productId,
-    units: it.qty,
-    selling_price: it.unitPrice,
-  }));
-
-  // Sensible parcel defaults (kg / cm); real values would come from product dims.
   return {
     order_id: order.orderNumber ?? String(order._id),
     order_date: formatOrderDate(order.placedAt),
-    pickup_location: PICKUP_LOCATION,
+    pickup_location: shipping.pickupLocation || process.env.SHIPROCKET_PICKUP_LOCATION || "Primary",
 
     billing_customer_name: first,
     billing_last_name: last,
-    billing_address: [addr.line1, addr.line2].filter(Boolean).join(", ") || addr.line1 || "N/A",
+    billing_address: [addr.line1, addr.line2].filter(Boolean).join(", ") || "N/A",
+    billing_address_2: addr.landmark ?? "",
     billing_city: addr.city,
     billing_pincode: addr.pincode,
     billing_state: addr.state,
-    billing_country: addr.country || "India",
-    billing_email: order.email || "orders@carnet.app",
-    billing_phone: addr.phone,
-
+    billing_country: "India",
+    billing_email: customerEmail || "orders@carnetmmm.com",
+    billing_phone: localPhone(addr.phone),
     shipping_is_billing: true,
 
-    order_items: items,
+    order_items: (order.items ?? []).map((it) => ({
+      name: it.name,
+      sku: it.sku || it.variantId || it.productId,
+      units: it.qty,
+      selling_price: it.unitPrice,
+      ...(it.hsnCode ? { hsn: it.hsnCode } : {}),
+    })),
     payment_method: isCod ? "COD" : "Prepaid",
-    sub_total: order.subtotal ?? order.total,
+    shipping_charges: order.delivery ?? 0,
+    total_discount: order.discount ?? 0,
+    sub_total: order.total,
 
-    length: 10,
-    breadth: 10,
-    height: 5,
-    weight: 0.5,
+    length: shipping.parcelLengthCm,
+    breadth: shipping.parcelBreadthCm,
+    height: shipping.parcelHeightCm,
+    weight: shipping.parcelWeightKg,
   };
 };
 
 /**
- * Create a real Shiprocket shipment for an order.
- * Returns `{ awb, courier, shipmentId }`. `awb` may be null until a courier is
- * assigned (Shiprocket assigns the AWB asynchronously after order creation).
- * Throws when configured but the API rejects the request, so the caller can
- * react. When credentials are absent it returns nulls (no shipment created).
+ * Create the Shiprocket order + shipment. Returns
+ * `{ shiprocketOrderId, shipmentId, awb, courier }` (AWB is usually null here —
+ * it comes from assignAwb).
  */
-export const createShipment = async (order) => {
-  if (!env.SHIPROCKET_EMAIL || !env.SHIPROCKET_PASSWORD) {
-    logger.warn(
-      { orderId: order?._id },
-      "Shiprocket credentials not set — skipping real shipment creation.",
-    );
-    return { awb: null, courier: null, shipmentId: null, skipped: true };
-  }
-
-  const token = await authed();
-  if (!token) {
-    throw new Error("Shiprocket authentication failed");
-  }
-
-  const payload = buildAdhocPayload(order);
-  const res = await fetch(`${SHIPROCKET_BASE}/orders/create/adhoc`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(15000),
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    logger.error(
-      { status: res.status, response: data, orderId: order?._id },
-      "Shiprocket order creation failed",
-    );
-    throw new Error(data?.message || `Shiprocket order creation failed (HTTP ${res.status})`);
-  }
-
-  logger.info(
-    { orderId: order?._id, shipmentId: data.shipment_id, awb: data.awb_code },
-    "Shiprocket shipment created",
-  );
-
+export const createShipment = async (order, { customerEmail } = {}) => {
+  const { shipping } = await getStoreSettings();
+  const data = await api("POST", "/orders/create/adhoc", buildAdhocPayload(order, shipping, customerEmail));
+  logger.info({ orderId: order?._id, shipmentId: data.shipment_id, srOrderId: data.order_id }, "Shiprocket shipment created");
   return {
-    awb: data.awb_code ?? null,
-    courier: data.courier_name ?? "Shiprocket",
-    shipmentId: data.shipment_id ?? null,
+    shiprocketOrderId: data.order_id ? String(data.order_id) : null,
+    shipmentId: data.shipment_id ? String(data.shipment_id) : null,
+    awb: data.awb_code || null,
+    courier: data.courier_name || null,
   };
 };
 
+/** Let Shiprocket pick the recommended courier and issue the AWB. */
+export const assignAwb = async (shipmentId) => {
+  const data = await api("POST", "/courier/assign/awb", { shipment_id: shipmentId });
+  const d = data?.response?.data ?? {};
+  if (!d.awb_code) {
+    const why = data?.response?.data?.awb_assign_error || data?.message || "no courier available for this pincode";
+    throw new Error(`Shiprocket could not assign a courier: ${why}`);
+  }
+  return { awb: String(d.awb_code), courier: d.courier_name || "Shiprocket" };
+};
+
+export const schedulePickup = async (shipmentId) => {
+  const data = await api("POST", "/courier/generate/pickup", { shipment_id: [shipmentId] });
+  const d = data?.response ?? {};
+  return { scheduledFor: d.pickup_scheduled_date ?? null, token: d.pickup_token_number ?? null };
+};
+
+export const generateLabel = async (shipmentId) => {
+  const data = await api("POST", "/courier/generate/label", { shipment_id: [shipmentId] });
+  if (!data?.label_url) throw new Error(`Shiprocket did not return a label${data?.response ? `: ${data.response}` : ""}`);
+  return { labelUrl: data.label_url };
+};
+
+export const cancelShiprocketOrder = async (shiprocketOrderId) => {
+  await api("POST", "/orders/cancel", { ids: [Number(shiprocketOrderId)] });
+  return { cancelled: true };
+};
+
+/** Raw tracking payload for an AWB, or null when unavailable. */
 export const track = async (awb) => {
   if (!awb) return null;
-  const token = await authed();
-  if (!token) return null;
   try {
-    const res = await fetch(`${SHIPROCKET_BASE}/courier/track/awb/${awb}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) return null;
-    return res.json();
+    return await api("GET", `/courier/track/awb/${encodeURIComponent(awb)}`, null, { timeout: 8000 });
   } catch (err) {
-    logger.warn({ err, awb }, "Shiprocket track failed");
+    logger.warn({ err: err.message, awb }, "Shiprocket track failed");
     return null;
   }
+};
+
+/**
+ * Map a Shiprocket status (webhook `current_status` or tracking
+ * `shipment_track[0].current_status`) to an order status, or null when the
+ * status doesn't move the order. Normalised so "OUT FOR DELIVERY",
+ * "out-for-delivery" and "Out_For_Delivery" all match.
+ */
+export const mapShiprocketStatus = (raw) => {
+  const s = String(raw ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (!s) return null;
+  if (s === "delivered") return "delivered";
+  if (s === "out_for_delivery") return "out_for_delivery";
+  if (["shipped", "in_transit", "picked_up", "reached_at_destination_hub", "in_transit_overseas", "reached_destination_hub", "misrouted"].includes(s)) {
+    return "dispatched";
+  }
+  if (s.startsWith("rto")) return "returned";
+  return null;
+};
+
+export default {
+  getCredentials,
+  isShiprocketConfigured,
+  testConnection,
+  listPickupLocations,
+  createShipment,
+  assignAwb,
+  schedulePickup,
+  generateLabel,
+  cancelShiprocketOrder,
+  track,
+  mapShiprocketStatus,
 };

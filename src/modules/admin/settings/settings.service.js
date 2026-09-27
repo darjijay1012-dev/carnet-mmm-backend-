@@ -1,9 +1,24 @@
+import env from "../../../config/env.js";
 import Settings, { DEFAULT_SETTINGS } from "../models/settings.model.js";
 import Zone from "../models/zone.model.js";
 import { writeAudit } from "../models/auditLog.model.js";
 import { lookupPincode } from "../../../services/pincode.service.js";
 import { invalidate as invalidatePaymentPolicy } from "./paymentPolicy.js";
-import { verifyMailTransport } from "../../../services/mail.service.js";
+import { invalidate as invalidateStoreSettings, mergeSettings, pickKnown } from "./storeSettings.js";
+import { verifyMailTransport, isMailConfigured } from "../../../services/mail.service.js";
+import { isPushConfigured } from "../../../services/fcm.service.js";
+import {
+  isConfigured as isRazorpayConfigured,
+  keyMode as razorpayKeyMode,
+  testConnection as testRazorpayConnection,
+} from "../../../services/razorpay.service.js";
+import {
+  getCredentials as getShiprocketCredentials,
+  listPickupLocations,
+  resetTokenCache as resetShiprocketToken,
+  testConnection as testShiprocketConnection,
+} from "../../../services/shiprocket.service.js";
+import { seal } from "../../../utils/secretBox.js";
 
 const ensureDoc = async () => {
   let doc = await Settings.findById("GLOBAL");
@@ -11,52 +26,101 @@ const ensureDoc = async () => {
   return doc;
 };
 
-const merged = (doc) => {
-  const out = {};
-  for (const k of Object.keys(DEFAULT_SETTINGS)) {
-    out[k] = { ...DEFAULT_SETTINGS[k], ...(doc[k] ?? {}) };
+const maskKey = (id) => (id ? `${id.slice(0, 9)}…${id.slice(-4)}` : null);
+
+/**
+ * Integrations whose credentials live in the server environment (Render), not
+ * in this document. Returned read-only so the panel can show what is actually
+ * wired up instead of editable fields that nothing reads.
+ */
+const integrationStatus = async () => {
+  const sr = await getShiprocketCredentials().catch(() => null);
+  return {
+  razorpay: {
+    configured: isRazorpayConfigured(),
+    mode: razorpayKeyMode(),
+    keyId: maskKey(env.RAZORPAY_KEY_ID),
+  },
+    shiprocket: { configured: Boolean(sr), account: sr?.email ?? null, source: sr?.source ?? null },
+    push: { configured: isPushConfigured() },
+    mail: { configured: isMailConfigured() },
+  };
+};
+
+/** Settings as the admin panel sees them: sealed secrets never leave the server. */
+const view = async (doc) => {
+  const out = mergeSettings(doc);
+  const { shiprocketPasswordSealed, ...shipping } = out.shipping;
+  out.shipping = { ...shipping, shiprocketPasswordSet: Boolean(shiprocketPasswordSealed) };
+  return { ...out, integrations: await integrationStatus() };
+};
+
+export const get = async () => view((await ensureDoc()).toObject());
+
+/** Turn write-only inputs into what is stored. Mutates and returns `patch`. */
+const prepareSecrets = (patch) => {
+  const sh = patch.shipping;
+  if (!sh) return patch;
+  if (sh.shiprocketDisconnect) {
+    sh.shiprocketEmail = "";
+    sh.shiprocketPasswordSealed = "";
+  } else if (sh.shiprocketPassword) {
+    sh.shiprocketPasswordSealed = seal(sh.shiprocketPassword);
   }
-  return out;
+  delete sh.shiprocketPassword;
+  delete sh.shiprocketDisconnect;
+  return patch;
 };
 
-const redact = (settings) => {
-  const out = JSON.parse(JSON.stringify(settings));
-  // Mask secrets when reading
-  if (out.payments?.razorpayKeyId) {
-    out.payments.razorpayKeyId = `${String(out.payments.razorpayKeyId).slice(0, 8)}…`;
-  }
-  if (out.shipping?.shiprocketToken) out.shipping.shiprocketToken = "***";
-  if (out.notifications?.fcmServerKey) out.notifications.fcmServerKey = "***";
-  return out;
-};
-
-export const get = async () => {
+export const update = async (rawPatch, req) => {
+  const patch = prepareSecrets(structuredClone(rawPatch));
   const doc = await ensureDoc();
-  return redact(merged(doc.toObject()));
-};
-
-export const update = async (patch, req) => {
-  const doc = await ensureDoc();
+  const before = {};
   for (const section of Object.keys(patch)) {
-    doc[section] = { ...(doc[section] ?? {}), ...patch[section] };
+    before[section] = doc[section];
+    // pickKnown drops keys older panels wrote (codEnabled, codLimit, …) so the
+    // stored document converges on the current schema with every save.
+    doc[section] = pickKnown(section, { ...(doc[section] ?? {}), ...patch[section] });
     doc.markModified(section);
   }
   await doc.save();
-  // Drop the cached payment policy immediately — otherwise a store owner who
-  // switches to prepaid-only would watch COD orders keep arriving for up to a
-  // minute and reasonably conclude the toggle is broken.
+  // Drop cached copies immediately — otherwise a store owner who switches to
+  // prepaid-only would watch COD orders keep arriving and conclude the toggle
+  // is broken.
   invalidatePaymentPolicy();
-  await writeAudit({ req, action: "settings.update", resource: "settings", meta: { sections: Object.keys(patch) } });
-  return redact(merged(doc.toObject()));
+  invalidateStoreSettings();
+  if (patch.shipping) resetShiprocketToken();
+  await writeAudit({
+    req,
+    action: "settings.update",
+    resource: "settings",
+    // Never write a password (or its sealed form) to the audit log.
+    meta: {
+      sections: Object.keys(rawPatch),
+      changed: JSON.parse(
+        JSON.stringify(rawPatch, (k, v) => (k === "shiprocketPassword" || k === "shiprocketPasswordSealed" ? "***" : v)),
+      ),
+    },
+  });
+  return view(doc.toObject());
 };
 
-export const testRazorpay = async () => {
-  const doc = await ensureDoc();
-  const { razorpayKeyId } = doc.payments ?? {};
-  if (!razorpayKeyId) return { ok: false, error: "razorpayKeyId not configured" };
-  // Real impl: ping Razorpay /orders with a 1-rupee test. Stubbed here.
-  return { ok: true, message: "Credentials look reachable (stub)" };
+export const shiprocketPickupLocations = async () => {
+  try {
+    return { ok: true, locations: await listPickupLocations() };
+  } catch (err) {
+    return { ok: false, error: err.message, locations: [] };
+  }
 };
+
+export const testRazorpay = () => testRazorpayConnection();
+
+/**
+ * With `{ email, password }` in the body, tests those before they are saved
+ * (the "Test" button next to unsaved credentials); otherwise the stored ones.
+ */
+export const testShiprocket = (body = {}) =>
+  testShiprocketConnection(body.email && body.password ? { email: body.email, password: body.password } : null);
 
 export const pincodeCheck = async ({ pincode }) => {
   const zone = await Zone.findOne({ pincodes: pincode, active: true }).lean();
@@ -82,13 +146,6 @@ export const pincodeCheck = async ({ pincode }) => {
     deliveryDays: zone.deliveryDays,
     freeAbove: zone.freeAbove,
   };
-};
-
-export const testShiprocket = async () => {
-  const doc = await ensureDoc();
-  const { shiprocketToken } = doc.shipping ?? {};
-  if (!shiprocketToken) return { ok: false, error: "shiprocketToken not configured" };
-  return { ok: true, message: "Token present (stub)" };
 };
 
 /**

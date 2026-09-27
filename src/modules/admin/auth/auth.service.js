@@ -4,6 +4,12 @@ import ApiError from "../../../utils/ApiError.js";
 import { hashToken, issueTokenPair, verifyToken } from "../../../utils/jwt.js";
 import AdminUser from "../models/adminUser.model.js";
 import RefreshToken from "../../auth/refreshToken.model.js";
+import mongoose from "mongoose";
+import env from "../../../config/env.js";
+import logger from "../../../config/logger.js";
+import { sendMail } from "../../../services/mail.service.js";
+import { adminPasswordReset } from "../../../services/emailTemplates.js";
+import { effectivePermissions } from "../admin.permissions.js";
 
 const ADMIN_CLAIM = { kind: "admin" };
 
@@ -30,8 +36,10 @@ const adminPublic = (admin) => ({
       .map((p) => p[0].toUpperCase())
       .join("") || "?",
   role: admin.role,
-  permissions: admin.role === "Super Admin" ? ["*"] : admin.permissions,
+  permissions: effectivePermissions(admin),
   avatarUrl: admin.avatarUrl ?? null,
+  // Still on a password someone else chose (initial or reset by a Super Admin).
+  mustChangePassword: !admin.passwordSetAt,
 });
 
 export const login = async ({ email, password, rememberMe }, meta = {}) => {
@@ -145,7 +153,11 @@ export const forgotPassword = async ({ email }) => {
   admin.passwordResetToken = hashToken(token);
   admin.passwordResetExpiresAt = new Date(Date.now() + 30 * 60 * 1000);
   await admin.save();
-  // TODO: dispatch email via mail.service; token is delivered out-of-band.
+  const link = `${env.ADMIN_APP_URL.replace(/\/+$/, "")}/reset-password?token=${token}`;
+  const res = await sendMail({ to: admin.email, ...adminPasswordReset({ name: admin.name, link, minutes: 30 }) });
+  if (!res.sent) logger.warn({ adminId: admin._id }, "admin password reset email not sent");
+  // Same answer whether or not the address exists, so this can't be used to
+  // discover which emails are admins.
   return { resetTokenSent: true, ...(process.env.NODE_ENV !== "production" ? { devToken: token } : {}) };
 };
 
@@ -153,14 +165,42 @@ export const resetPassword = async ({ token, newPassword }) => {
   const tokenHash = hashToken(token);
   const admin = await AdminUser.findOne({
     passwordResetToken: tokenHash,
-    passwordResetExpiresAt: { $gt: new Date() },
+    passwordResetExpiresAt: mongoose.trusted({ $gt: new Date() }),
     deletedAt: null,
   }).select("+passwordResetToken +passwordResetExpiresAt");
   if (!admin) throw ApiError.gone("EXPIRED", "Reset link is invalid or expired");
   admin.passwordHash = await argon2.hash(newPassword);
   admin.passwordResetToken = null;
   admin.passwordResetExpiresAt = null;
+  admin.passwordSetAt = new Date();
   await admin.save();
+  // A reset means the old password may be known to someone else.
+  await RefreshToken.updateMany({ userId: admin._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  return { passwordChanged: true, email: admin.email };
+};
+
+/** Logged-in admin changes their own password. Other sessions are signed out. */
+export const changePassword = async (adminId, { currentPassword, newPassword }, currentRefreshToken) => {
+  const admin = await AdminUser.findOne({ _id: adminId, deletedAt: null }).select("+passwordHash");
+  if (!admin) throw ApiError.notFound("NOT_FOUND", "Admin not found");
+  const okPw = await argon2.verify(admin.passwordHash, currentPassword).catch(() => false);
+  if (!okPw) throw ApiError.badRequest("INVALID_PASSWORD", "Current password is incorrect", { field: "currentPassword" });
+  if (currentPassword === newPassword) {
+    throw ApiError.badRequest("SAME_PASSWORD", "Choose a password different from the current one", { field: "newPassword" });
+  }
+  admin.passwordHash = await argon2.hash(newPassword);
+  admin.passwordSetAt = new Date();
+  await admin.save();
+  let keepJti = null;
+  if (currentRefreshToken) {
+    try {
+      keepJti = (await verifyToken(currentRefreshToken, "refresh")).jti;
+    } catch {}
+  }
+  await RefreshToken.updateMany(
+    { userId: admin._id, revokedAt: null, ...(keepJti ? { jti: mongoose.trusted({ $ne: keepJti }) } : {}) },
+    { $set: { revokedAt: new Date() } },
+  );
   return { passwordChanged: true };
 };
 

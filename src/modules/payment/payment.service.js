@@ -1,8 +1,9 @@
 import ApiError from "../../utils/ApiError.js";
 import Order, { Refund } from "../order/order.model.js";
 import { verifySignature } from "../../services/razorpay.service.js";
-import { createShipment } from "../../services/shiprocket.service.js";
 import logger from "../../config/logger.js";
+import { sendOrderConfirmationEmail } from "../order/orderEmail.js";
+import { autoShip } from "../order/shipping.service.js";
 
 const advanceTimeline = (order, code, label) => {
   const entry = order.timeline.find((t) => t.code === code);
@@ -40,16 +41,12 @@ export const verifyPayment = async (userId, body) => {
   order.status = "placed";
   advanceTimeline(order, "placed", "Order Placed");
 
-  // Fire-and-forget shipment creation
-  createShipment(order)
-    .then(async ({ awb, courier }) => {
-      order.awb = awb;
-      order.courier = courier;
-      await order.save();
-    })
-    .catch((err) => logger.error({ err, orderId: order._id }, "Shiprocket create failed"));
-
   await order.save();
+
+  // Book the Shiprocket shipment if Settings → Shipping says "on placement".
+  autoShip(order, "placed").catch(() => {});
+  sendOrderConfirmationEmail(order).catch(() => {});
+
   return {
     order: {
       id: order._id,

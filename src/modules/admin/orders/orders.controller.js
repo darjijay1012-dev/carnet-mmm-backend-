@@ -50,3 +50,7 @@ export const invoiceHtml = asyncHandler(async (req, res) => {
 export const invoiceEmail = asyncHandler(async (req, res) =>
   ok(res, await svc.invoiceEmail(req.params.id, req.body ?? {}, req)),
 );
+
+export const shipmentAction = asyncHandler(async (req, res) =>
+  ok(res, await svc.shipmentAction(req.params.id, req.body, req)),
+);

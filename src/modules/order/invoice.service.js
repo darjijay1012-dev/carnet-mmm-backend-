@@ -832,6 +832,10 @@ const loadSettings = async () => {
   for (const section of Object.keys(DEFAULT_SETTINGS)) {
     out[section] = { ...DEFAULT_SETTINGS[section], ...(doc?.[section] ?? {}) };
   }
+  // Settings → Tax → "GST enabled" off: the seller is not issuing GST
+  // invoices, so drop the GSTIN. Every renderer keys "TAX INVOICE" and the
+  // GSTIN row off its presence.
+  if (out.tax?.gstEnabled === false) out.tax = { ...out.tax, gstNumber: "" };
   return out;
 };
 

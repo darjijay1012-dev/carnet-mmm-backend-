@@ -38,9 +38,8 @@ export const DEFAULT_SETTINGS = {
     storeEmail: "support@carnetstore.in",
     storePhone: "+91 98765 00000",
     storeAddress: "Godhra, Gujarat",
-    currency: "INR",
-    timezone: "Asia/Kolkata",
     maintenanceMode: false,
+    maintenanceMessage: "We're making a few improvements. Please check back shortly.",
   },
   payments: {
     // The master switch, and the only field the store owner sets directly.
@@ -61,21 +60,41 @@ export const DEFAULT_SETTINGS = {
     onlineDisabledMessage:
       "Online payment is temporarily unavailable. Please choose Cash on Delivery.",
     codBlockedPincodes: [],
-    razorpayEnabled: false,
-    razorpayKeyId: "",
-    walletEnabled: false,
+    // On by default: switching it off hides online payment at checkout. The
+    // Razorpay credentials themselves live in the server environment.
+    razorpayEnabled: true,
   },
   shipping: {
-    defaultZoneId: null,
-    freeShippingThreshold: 499,
-    shiprocketEnabled: false,
-    shiprocketToken: "",
+    // Matched to the values the cart hard-coded before these were editable.
+    deliveryFee: 40,
+    freeShippingThreshold: 500,
+    // Master switch for the Shiprocket integration.
+    shiprocketEnabled: true,
+    // Login used for the Shiprocket API. Falls back to SHIPROCKET_EMAIL /
+    // SHIPROCKET_PASSWORD. The password is stored sealed (utils/secretBox.js)
+    // and never returned by the API.
+    shiprocketEmail: "",
+    shiprocketPasswordSealed: "",
+    // Name of a pickup address on the Shiprocket account ("" → env/"Primary").
+    pickupLocation: "",
+    // When a shipment is booked automatically:
+    //   placed    – COD at placement, online once payment is captured
+    //   confirmed – when the order is marked Confirmed in the admin panel
+    //   off       – only from the order page's "Create shipment" button
+    autoCreateOn: "confirmed",
+    autoAssignAwb: true,
+    autoSchedulePickup: false,
+    autoSyncTracking: true,
+    cancelOnShiprocket: true,
+    // Parcel defaults sent with every shipment.
+    parcelWeightKg: 0.5,
+    parcelLengthCm: 10,
+    parcelBreadthCm: 10,
+    parcelHeightCm: 5,
   },
   notifications: {
     orderConfirmationEmail: true,
-    orderConfirmationSms: true,
     lowStockAlertEmail: true,
-    fcmServerKey: "",
   },
   tax: {
     gstEnabled: true,
@@ -84,7 +103,8 @@ export const DEFAULT_SETTINGS = {
   },
   advanced: {
     auditLogEnabled: true,
-    apiRateLimit: 100,
+    // Requests per user (or IP) per minute across the API.
+    apiRateLimit: 240,
   },
 };
 

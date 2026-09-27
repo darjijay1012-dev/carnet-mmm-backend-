@@ -8,8 +8,9 @@ import env from "../../config/env.js";
 import Order from "../order/order.model.js";
 import { Refund } from "../order/order.model.js";
 import { enqueue } from "../notification/notification.service.js";
-import { notifyOrderStatus } from "../order/orderNotify.js";
+import { sendOrderConfirmationEmail } from "../order/orderEmail.js";
 import { verifyWebhookSignature } from "../../services/razorpay.service.js";
+import { applyCourierStatus, autoShip, setShipmentFields } from "../order/shipping.service.js";
 
 const router = Router();
 
@@ -49,6 +50,8 @@ router.post(
               order.payment.paidAt = new Date(pmt.created_at * 1000);
               if (order.status === "pending_payment") order.status = "placed";
               await order.save();
+              sendOrderConfirmationEmail(order).catch(() => {});
+              autoShip(order, "placed").catch(() => {});
               await enqueue({
                 userId: order.userId,
                 type: "order_confirmed",
@@ -111,28 +114,12 @@ router.post(
     const order = await Order.findOne({ awb });
     if (!order) return ok(res, { received: true, found: false });
 
-    const statusMap = {
-      shipped: "dispatched",
-      in_transit: "dispatched",
-      out_for_delivery: "out_for_delivery",
-      delivered: "delivered",
-      rto: "returned",
-    };
-    const target = statusMap[String(evt?.current_status ?? evt?.status ?? "").toLowerCase()];
-    if (target) {
-      const previousStatus = order.status;
-      order.status = target;
-      const entry = order.timeline.find((t) => t.code === target);
-      if (entry) {
-        entry.at = new Date();
-        entry.done = true;
-        entry.upcoming = false;
-      }
-      await order.save();
-      // Couriers resend the same status (every in_transit scan maps to
-      // dispatched); previousStatus keeps that from spamming the customer.
-      await notifyOrderStatus(order, { previousStatus });
-    }
+    // Shared with the tracking sync, so "IN TRANSIT", "Out For Delivery" etc.
+    // map the same way everywhere and an order only ever moves forward.
+    const raw = evt?.current_status ?? evt?.shipment_status ?? evt?.status ?? "";
+    const changed = await applyCourierStatus(order, raw);
+    await setShipmentFields(order._id, { lastSyncedAt: new Date() });
+    if (changed) return ok(res, { received: true, status: order.status });
 
     return ok(res, { received: true });
   }),

@@ -3,7 +3,8 @@ import { ulid } from "ulid";
 
 const { Schema } = mongoose;
 
-const ADMIN_ROLES = ["Super Admin", "Admin", "Delivery Agent"];
+// Mirrors ROLE_PRESETS in admin.permissions.js (append only).
+const ADMIN_ROLES = ["Super Admin", "Admin", "Order Manager", "Catalogue Manager", "Support", "Delivery Agent"];
 
 const newAdminUserId = () => `AU_${ulid()}`;
 
@@ -30,6 +31,9 @@ const adminUserSchema = new Schema(
     lastLoginAt: { type: Date, default: null },
     invitationToken: { type: String, default: null, select: false },
     invitationSentAt: { type: Date, default: null },
+    // Set when the admin chooses their own password (invite link / reset /
+    // change-password). Null means they are still on a password someone else set.
+    passwordSetAt: { type: Date, default: null },
     passwordResetToken: { type: String, default: null, select: false },
     passwordResetExpiresAt: { type: Date, default: null, select: false },
     deletedAt: { type: Date, default: null, index: true },

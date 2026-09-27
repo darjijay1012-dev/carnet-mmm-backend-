@@ -11,10 +11,13 @@ import { evaluateCoupon } from "../coupon/coupon.service.js";
 import { CouponUsage } from "../coupon/coupon.model.js";
 import { createOrder as createRzpOrder, createRefund } from "../../services/razorpay.service.js";
 import { resolvePaymentPolicy } from "../admin/settings/paymentPolicy.js";
+import { deliveryFor, getStoreSettings } from "../admin/settings/storeSettings.js";
+import { sendOrderConfirmationEmail } from "./orderEmail.js";
 import Order, { Refund, Return } from "./order.model.js";
 import { returnSummary, RETURN_STATUS_LABELS } from "./returns.controller.js";
 import { NO_INVOICE_STATUSES } from "./invoice.service.js";
 import { courierLabel, trackingUrl } from "../../services/couriers.js";
+import { autoShip, cancelShipment } from "./shipping.service.js";
 
 const STATUS_LABELS = {
   pending_payment: "Pending Payment",
@@ -174,6 +177,13 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
   let resultOrder;
   let rzpOrder = null;
 
+  // Maintenance mode (Settings → Advanced) blocks new orders server-side too:
+  // an app that fetched /config before the switch would otherwise keep going.
+  const { general } = await getStoreSettings();
+  if (general.maintenanceMode) {
+    throw new ApiError(503, "MAINTENANCE", general.maintenanceMessage || "The store is under maintenance. Please try again shortly.");
+  }
+
   await withOptionalTransaction(async (session) => {
       const [address, cartDoc] = await Promise.all([
         Address.findOne({ _id: addressId, userId, isDeleted: false }).session(session),
@@ -248,7 +258,7 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
         });
       }
 
-      const delivery = subtotal >= 500 ? 0 : 40;
+      const delivery = await deliveryFor(subtotal);
       const code = couponCode ?? cartDoc.appliedCouponCode;
       let discount = 0;
       let couponDoc = null;
@@ -317,6 +327,13 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
 
       resultOrder = order;
     });
+
+    // Online orders are confirmed by email once the payment is captured
+    // (payment.service / webhook); COD orders are confirmed now.
+    if (resultOrder.payment.method === "cod") {
+      sendOrderConfirmationEmail(resultOrder).catch(() => {});
+      autoShip(resultOrder, "placed").catch(() => {});
+    }
 
     const response = { order: orderResponse(resultOrder) };
     if (resultOrder.payment.method === "online") {
@@ -414,6 +431,7 @@ export const cancelOrder = async (userId, id, { reason, notes }) => {
   }
 
   await order.save();
+  cancelShipment(order).catch(() => {});
   return orderResponse(order);
 };
 

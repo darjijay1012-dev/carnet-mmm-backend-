@@ -179,6 +179,24 @@ const orderSchema = new Schema(
       default: null,
     },
     awb: { type: String, default: null },
+    // Shiprocket booking for this order (order/shipping.service.js).
+    shipment: {
+      type: new Schema(
+        {
+          provider: { type: String, default: null },
+          shiprocketOrderId: { type: String, default: null },
+          shipmentId: { type: String, default: null, index: true },
+          labelUrl: { type: String, default: null },
+          pickupScheduledAt: { type: Date, default: null },
+          cancelledAt: { type: Date, default: null },
+          lastSyncedAt: { type: Date, default: null },
+          error: { type: String, default: null },
+          createdAt: { type: Date, default: null },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
     courier: { type: String, default: null },
     // Legacy field, retained and unused. The invoice block below supersedes it.
     invoiceUrl: { type: String, default: null },
@@ -193,6 +211,9 @@ const orderSchema = new Schema(
     },
     expectedDeliveryAt: { type: Date, default: null },
     placedAt: { type: Date, default: () => new Date() },
+    // Set once the order-confirmation email is sent; guards against the
+    // payment verify call and the Razorpay webhook both sending it.
+    confirmationEmailSentAt: { type: Date, default: null },
     cancelReason: { type: String, default: null },
     cancelNotes: { type: String, default: null },
     // Admin-panel extensions

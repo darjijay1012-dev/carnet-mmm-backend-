@@ -22,6 +22,7 @@ import {
   expireStalePayments,
   lowStockScan,
   newOrderAlerts,
+  shiprocketTrackingSync,
   pushTokenCleanup,
   scheduledPushDispatch,
 } from "./ops.jobs.js";
@@ -61,6 +62,7 @@ const JOBS = [
   // Operations
   scheduledPushDispatch,
   newOrderAlerts,
+  shiprocketTrackingSync,
   lowStockScan,
   dailySalesDigest,
 

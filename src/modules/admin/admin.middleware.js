@@ -1,6 +1,7 @@
 import { verifyToken } from "../../utils/jwt.js";
 import ApiError from "../../utils/ApiError.js";
 import AdminUser from "./models/adminUser.model.js";
+import { effectivePermissions, hasPermission } from "./admin.permissions.js";
 
 const extractBearer = (req) => {
   const h = req.header("authorization");
@@ -28,6 +29,8 @@ export const requireAdmin = async (req, _res, next) => {
     AdminUser.updateOne({ _id: admin._id }, { $set: { lastActiveAt: new Date() } }).catch(() => {});
 
     req.adminAuth = claims;
+    // Role presets fill in for admins stored without explicit permissions.
+    admin.permissions = effectivePermissions(admin);
     req.admin = { ...admin, id: admin._id };
     next();
   } catch (err) {
@@ -56,6 +59,13 @@ export const requirePerms = (...required) => (req, _res, next) => {
 
   const okAll = required.every(has);
   if (okAll) return next();
+  return next(ApiError.forbidden("FORBIDDEN", "Insufficient permissions"));
+};
+
+/** Passes when the admin holds ANY of the given permissions. */
+export const requireAnyPerm = (...options) => (req, _res, next) => {
+  const granted = req.admin?.role === "Super Admin" ? ["*"] : req.admin?.permissions ?? [];
+  if (options.some((need) => hasPermission(granted, need))) return next();
   return next(ApiError.forbidden("FORBIDDEN", "Insufficient permissions"));
 };
 

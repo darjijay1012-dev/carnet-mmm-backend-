@@ -20,6 +20,8 @@ import {
   PAYMENT_METHOD_TO_DB,
 } from "../admin.mappers.js";
 import { courierLabel, trackingUrl } from "../../../services/couriers.js";
+import { autoShip, cancelShipment, labelFor, setShipmentFields, shipOrder } from "../../order/shipping.service.js";
+import { schedulePickup } from "../../../services/shiprocket.service.js";
 
 const adminPaymentMethod = (payment) => {
   if (!payment) return "UPI";
@@ -67,6 +69,17 @@ const toOrder = (o) => ({
     by: "System",
   })),
   internalNote: o.internalNote ?? null,
+  shipment: o.shipment
+    ? {
+        shiprocketOrderId: o.shipment.shiprocketOrderId ?? null,
+        shipmentId: o.shipment.shipmentId ?? null,
+        labelUrl: o.shipment.labelUrl ?? null,
+        pickupScheduledAt: o.shipment.pickupScheduledAt ?? null,
+        cancelledAt: o.shipment.cancelledAt ?? null,
+        lastSyncedAt: o.shipment.lastSyncedAt ?? null,
+        error: o.shipment.error ?? null,
+      }
+    : null,
   invoiceAvailable: !NO_INVOICE_STATUSES.includes(o.status),
   invoiceNumber: o.invoice?.number ?? null,
 });
@@ -180,6 +193,8 @@ export const updateStatus = async (id, body, req) => {
   await doc.save();
   await issueInvoiceOnConfirm(doc);
   await notifyOrderStatus(doc, { previousStatus: before.status });
+  if (doc.status === "confirmed") await autoShip(doc, "confirmed");
+  if (doc.status === "cancelled") await cancelShipment(doc);
   await writeAudit({
     req,
     action: "order.status_update",
@@ -218,6 +233,7 @@ export const cancel = async (id, { reason, refund }, req) => {
   advanceTimeline(doc, "cancelled", { note: reason });
   await doc.save();
   await notifyOrderStatus(doc, { previousStatus });
+  await cancelShipment(doc);
   // Refund: caller wires Razorpay; the cancel endpoint just records intent.
   await writeAudit({
     req,
@@ -249,6 +265,10 @@ export const bulkStatus = async ({ ids, status, note }, req) => {
       await issueInvoiceOnConfirm(doc);
       // eslint-disable-next-line no-await-in-loop
       await notifyOrderStatus(doc, { previousStatus });
+      // eslint-disable-next-line no-await-in-loop
+      if (dbStatus === "confirmed") await autoShip(doc, "confirmed");
+      // eslint-disable-next-line no-await-in-loop
+      if (dbStatus === "cancelled") await cancelShipment(doc);
       modified += 1;
     } catch (e) {
       errors.push({ id: doc.orderNumber ?? doc._id, message: e.message });
@@ -337,4 +357,45 @@ export const invoiceEmail = async (id, { to, message }, req) => {
     meta: { to: result.to, invoiceNumber: result.number },
   });
   return { sent: true, to: result.to, invoiceNumber: result.number };
+};
+
+// ---------------------------------------------------------------------------
+// Shiprocket actions from the order page
+// ---------------------------------------------------------------------------
+
+/**
+ * `create` books the shipment and assigns the courier/AWB; `pickup` schedules
+ * the courier pickup; `label` returns the shipping label URL.
+ */
+export const shipmentAction = async (id, { action }, req) => {
+  const doc = await findOrderByAnyId(id);
+  if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
+  if (["cancelled", "delivered", "returned", "pending_payment"].includes(doc.status)) {
+    throw ApiError.conflict("NOT_SHIPPABLE", `A ${doc.status.replace("_", " ")} order can't be shipped`);
+  }
+  if (doc.payment?.method === "online" && doc.payment?.status !== "paid") {
+    throw ApiError.conflict("NOT_PAID", "This online order hasn't been paid yet");
+  }
+  let labelUrl = null;
+  try {
+    if (action === "create") {
+      await shipOrder(doc, { force: false });
+      if (!doc.awb) await shipOrder(doc, { force: true });
+    } else if (action === "pickup") {
+      if (!doc.awb) throw new Error("Assign a courier first (Create shipment)");
+      await schedulePickup(doc.shipment.shipmentId);
+      doc.shipment.pickupScheduledAt = new Date();
+      doc.markModified("shipment");
+      await doc.save();
+    } else if (action === "label") {
+      labelUrl = await labelFor(doc);
+    }
+  } catch (err) {
+    if (err.code === "SHIPROCKET_NOT_CONFIGURED") throw ApiError.badRequest("SHIPROCKET_NOT_CONFIGURED", err.message);
+    await setShipmentFields(doc._id, { error: err.message });
+    throw ApiError.badGateway("SHIPROCKET_ERROR", err.message);
+  }
+  await writeAudit({ req, action: `order.shipment_${action}`, resource: "order", resourceId: doc._id, meta: { awb: doc.awb } });
+  const fresh = await findOrderByAnyId(id);
+  return { order: toOrder(fresh.toObject()), labelUrl };
 };
