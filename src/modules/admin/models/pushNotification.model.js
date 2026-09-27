@@ -18,8 +18,13 @@ const pushNotificationSchema = new Schema(
     targetPhone: { type: String, default: null },
     sentAt: { type: Date, default: null },
     scheduledAt: { type: Date, default: null, index: true },
+    // Distinguish the number of matching accounts from the subset that had a
+    // registered device when FCM was dispatched.
+    reachableRecipients: { type: Number, default: 0 },
+    attemptedTokenCount: { type: Number, default: 0 },
     deliveredCount: { type: Number, default: 0 },
     openCount: { type: Number, default: 0 },
+    failureReason: { type: String, default: null },
     totalRecipients: { type: Number, default: 0 },
     status: {
       type: String,
@@ -44,5 +49,6 @@ const pushNotificationSchema = new Schema(
 );
 
 const PushNotification =
-  mongoose.models.PushNotification || mongoose.model("PushNotification", pushNotificationSchema);
+  mongoose.models.PushNotification ||
+  mongoose.model("PushNotification", pushNotificationSchema);
 export default PushNotification;

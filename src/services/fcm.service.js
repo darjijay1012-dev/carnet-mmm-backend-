@@ -28,7 +28,9 @@ const init = () => {
   if (initFailed) return null;
 
   if (!env.FCM_SERVICE_ACCOUNT_JSON) {
-    logger.warn("FCM_SERVICE_ACCOUNT_JSON not set — push notifications disabled.");
+    logger.warn(
+      "FCM_SERVICE_ACCOUNT_JSON not set — push notifications disabled.",
+    );
     initFailed = true;
     return null;
   }
@@ -37,7 +39,10 @@ const init = () => {
   try {
     credentials = loadCredentials();
   } catch (err) {
-    logger.error({ err }, "Could not read/parse FCM_SERVICE_ACCOUNT_JSON — push disabled.");
+    logger.error(
+      { err },
+      "Could not read/parse FCM_SERVICE_ACCOUNT_JSON — push disabled.",
+    );
     initFailed = true;
     return null;
   }
@@ -49,13 +54,17 @@ const init = () => {
     logger.info("Firebase Admin initialised for FCM push.");
     return app;
   } catch (err) {
-    logger.error({ err }, "Firebase Admin initialisation failed — push disabled.");
+    logger.error(
+      { err },
+      "Firebase Admin initialisation failed — push disabled.",
+    );
     initFailed = true;
     return null;
   }
 };
 
-export const isPushConfigured = () => Boolean(env.FCM_SERVICE_ACCOUNT_JSON) && !initFailed;
+export const isPushConfigured = () =>
+  Boolean(env.FCM_SERVICE_ACCOUNT_JSON) && !initFailed;
 
 const chunk = (arr, size) => {
   const out = [];
@@ -68,12 +77,31 @@ const chunk = (arr, size) => {
  * success/failure counts. Never throws — failures are logged and counted so a
  * push problem can't break the calling request.
  */
-export const sendPush = async (tokens, { title, body, data, imageUrl } = {}) => {
-  const list = [...new Set((Array.isArray(tokens) ? tokens : [tokens]).filter(Boolean))];
-  if (list.length === 0) return { successCount: 0, failureCount: 0, skipped: true };
+export const sendPush = async (
+  tokens,
+  { title, body, data, imageUrl } = {},
+) => {
+  const list = [
+    ...new Set((Array.isArray(tokens) ? tokens : [tokens]).filter(Boolean)),
+  ];
+  if (list.length === 0) {
+    return {
+      successCount: 0,
+      failureCount: 0,
+      skipped: true,
+      reason: "no_device_tokens",
+    };
+  }
 
   const a = init();
-  if (!a) return { successCount: 0, failureCount: 0, skipped: true };
+  if (!a) {
+    return {
+      successCount: 0,
+      failureCount: 0,
+      skipped: true,
+      reason: "fcm_unavailable",
+    };
+  }
 
   const messaging = admin.messaging(a);
   const stringData = data
@@ -82,6 +110,7 @@ export const sendPush = async (tokens, { title, body, data, imageUrl } = {}) => 
 
   let successCount = 0;
   let failureCount = 0;
+  const failureCodes = new Set();
 
   // FCM multicast accepts at most 500 tokens per call.
   for (const batch of chunk(list, 500)) {
@@ -93,11 +122,21 @@ export const sendPush = async (tokens, { title, body, data, imageUrl } = {}) => 
       });
       successCount += res.successCount;
       failureCount += res.failureCount;
+      for (const response of res.responses) {
+        if (!response.success && response.error?.code)
+          failureCodes.add(response.error.code);
+      }
     } catch (err) {
       logger.error({ err }, "FCM multicast send failed for a batch.");
       failureCount += batch.length;
+      if (err?.code) failureCodes.add(err.code);
     }
   }
 
-  return { successCount, failureCount };
+  return {
+    successCount,
+    failureCount,
+    skipped: false,
+    failureCodes: [...failureCodes],
+  };
 };

@@ -80,22 +80,38 @@ const envSchema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
 
+  // HTTP email providers. These deliver over HTTPS (443) instead of SMTP, which
+  // matters because most PaaS hosts — Render included — block outbound SMTP
+  // ports (25/465/587) to stop spam. The block shows up as a *silent* connect
+  // timeout, never a refusal, so it looks like a hung request rather than a
+  // network policy. Set one of these and mail.service uses it in preference to
+  // SMTP; leave both unset and it falls back to SMTP, which is fine locally.
+  BREVO_API_KEY: z.string().optional(),
+  RESEND_API_KEY: z.string().optional(),
+
   GOOGLE_GEOCODING_API_KEY: z.string().optional(),
   SLACK_WEBHOOK_URL: z.string().optional(),
   FCM_SERVICE_ACCOUNT_JSON: z.string().optional(),
 }).superRefine((v, ctx) => {
   if (v.NODE_ENV !== "production") return;
   // Email OTP is the only way into an account, so production must be able to
-  // actually deliver one. Without this guard `mail.service` would no-op on an
-  // unset SMTP_HOST and every login would hang on an OTP screen forever.
-  for (const key of ["SMTP_HOST", "SMTP_USER", "SMTP_PASS"]) {
-    if (!v[key]) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: [key],
-        message: `${key} is required when NODE_ENV=production (email OTP is the only auth factor)`,
-      });
-    }
+  // actually deliver one. Without this guard `mail.service` would no-op and
+  // every login would hang on an OTP screen forever.
+  //
+  // Any ONE working transport satisfies this: an HTTP provider, or the full
+  // SMTP trio. Demanding SMTP specifically would be wrong on a host that
+  // blocks SMTP outright.
+  const hasHttpProvider = Boolean(v.BREVO_API_KEY || v.RESEND_API_KEY);
+  const hasSmtp = Boolean(v.SMTP_HOST && v.SMTP_USER && v.SMTP_PASS);
+  if (!hasHttpProvider && !hasSmtp) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["BREVO_API_KEY"],
+      message:
+        "No email transport configured. Set BREVO_API_KEY or RESEND_API_KEY " +
+        "(HTTPS, works on hosts that block SMTP), or all of SMTP_HOST/SMTP_USER/" +
+        "SMTP_PASS. Email OTP is the only auth factor, so production cannot start without one.",
+    });
   }
 });
 

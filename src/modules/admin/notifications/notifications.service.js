@@ -62,33 +62,116 @@ const fanOutInApp = async (doc, audFilter) => {
       if (batch.length >= BATCH) await flush();
     }
     await flush();
-    if (total) logger.info({ notificationId: doc._id, total }, "Broadcast written to in-app feed.");
+    if (total)
+      logger.info(
+        { notificationId: doc._id, total },
+        "Broadcast written to in-app feed.",
+      );
   } catch (err) {
-    logger.error({ err, notificationId: doc._id }, "Failed to write broadcast to in-app feed.");
+    logger.error(
+      { err, notificationId: doc._id },
+      "Failed to write broadcast to in-app feed.",
+    );
   }
 };
 
 export const audienceCount = async ({ target, cities, phone }) => {
   const filter = buildAudienceFilter({
     target,
-    cities: cities ? String(cities).split(",").map((s) => s.trim()).filter(Boolean) : [],
+    cities: cities
+      ? String(cities)
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [],
     phone,
   });
-  const count = await User.countDocuments({ ...filter, isBlocked: false });
-  return { count };
+  const [count, reachableRecipients] = await Promise.all([
+    User.countDocuments({ ...filter, isBlocked: false }),
+    User.countDocuments({
+      ...filter,
+      isBlocked: false,
+      "pushTokens.0": { $exists: true },
+    }),
+  ]);
+  return { count, reachableRecipients };
 };
 
 const targetLabel = ({ target, targetCities, targetPhone }, total) => {
   if (target === "all") return `All Users (${total})`;
-  if (target === "city") return `Cities: ${(targetCities ?? []).join(", ")} (${total})`;
+  if (target === "city")
+    return `Cities: ${(targetCities ?? []).join(", ")} (${total})`;
   if (target === "inactive") return `Inactive 30+ days (${total})`;
   if (target === "single") return `Single user ${targetPhone}`;
   return "—";
 };
 
+const failureReasonFor = (result, recipientCount) => {
+  if (recipientCount === 0)
+    return "No active users matched the selected audience.";
+  if (result.reason === "no_device_tokens") {
+    return "No registered device tokens in the selected audience.";
+  }
+  if (result.reason === "fcm_unavailable") {
+    return "Firebase Cloud Messaging is unavailable on the backend.";
+  }
+  if (result.failureCount > 0) {
+    const codes = result.failureCodes?.length
+      ? ` (${result.failureCodes.join(", ")})`
+      : "";
+    return `${result.failureCount} device token(s) were rejected by FCM${codes}.`;
+  }
+  return null;
+};
+
+/**
+ * Send a broadcast to registered devices and preserve an honest record of the
+ * outcome. `totalRecipients` is the selected audience, not the number of
+ * phones that can receive FCM, so the two counts must never be conflated.
+ */
+const dispatchPush = async (doc, audFilter) => {
+  const recipients = await User.find({ ...audFilter, isBlocked: false })
+    .select("pushTokens")
+    .lean();
+  const reachableRecipients = recipients.filter((u) =>
+    (u.pushTokens ?? []).some((t) => t.token),
+  ).length;
+  const tokens = recipients
+    .flatMap((u) => (u.pushTokens ?? []).map((t) => t.token))
+    .filter(Boolean);
+
+  const result = await sendPush(tokens, {
+    title: doc.title,
+    body: doc.body,
+    imageUrl: doc.imageUrl ?? undefined,
+    data: { deepLink: doc.deepLink ?? "", notificationId: String(doc._id) },
+  });
+
+  doc.reachableRecipients = reachableRecipients;
+  doc.attemptedTokenCount = tokens.length;
+  doc.deliveredCount = result.successCount;
+  doc.failureReason = failureReasonFor(result, recipients.length);
+  doc.status = result.successCount > 0 ? "sent" : "failed";
+
+  logger[result.successCount > 0 ? "info" : "warn"](
+    {
+      notificationId: doc._id,
+      reachableRecipients,
+      attemptedTokenCount: tokens.length,
+      ...result,
+    },
+    result.successCount > 0
+      ? "Admin push notification accepted by FCM."
+      : "Admin push notification was not accepted by FCM.",
+  );
+  return result;
+};
+
 export const send = async (body, req) => {
   if (body.idempotencyKey) {
-    const prior = await PushNotification.findOne({ idempotencyKey: body.idempotencyKey });
+    const prior = await PushNotification.findOne({
+      idempotencyKey: body.idempotencyKey,
+    });
     if (prior) return prior.toJSON();
   }
 
@@ -97,7 +180,10 @@ export const send = async (body, req) => {
     cities: body.targetCities,
     phone: body.targetPhone,
   });
-  const totalRecipients = await User.countDocuments({ ...audFilter, isBlocked: false });
+  const totalRecipients = await User.countDocuments({
+    ...audFilter,
+    isBlocked: false,
+  });
 
   const scheduled = !body.sendNow && body.scheduledAt;
   const doc = await PushNotification.create({
@@ -120,36 +206,7 @@ export const send = async (body, req) => {
   // Dispatch immediately unless this is a scheduled send (those are delivered
   // by the scheduler when their time arrives).
   if (!scheduled) {
-    const recipients = await User.find({ ...audFilter, isBlocked: false })
-      .select("pushTokens")
-      .lean();
-    const tokens = recipients
-      .flatMap((u) => (u.pushTokens ?? []).map((t) => t.token))
-      .filter(Boolean);
-
-    const result = await sendPush(tokens, {
-      title: body.title,
-      body: body.body,
-      imageUrl: body.imageUrl ?? undefined,
-      data: { deepLink: body.deepLink ?? "", notificationId: String(doc._id) },
-    });
-
-    if (result.skipped) {
-      // FCM not configured (or no device tokens) — record honest 0 delivered.
-      logger.warn(
-        { notificationId: doc._id, tokens: tokens.length },
-        "Push not delivered: FCM not configured or no device tokens.",
-      );
-      doc.deliveredCount = 0;
-      doc.status = "sent";
-    } else {
-      doc.deliveredCount = result.successCount;
-      doc.status = result.successCount === 0 && tokens.length > 0 ? "failed" : "sent";
-      logger.info(
-        { notificationId: doc._id, ...result },
-        "Admin push notification dispatched via FCM.",
-      );
-    }
+    await dispatchPush(doc, audFilter);
     await doc.save();
 
     // Always mirror the broadcast into the in-app feed so users see it in the
@@ -186,30 +243,9 @@ export const dispatchDuePushNotifications = async () => {
       cities: doc.targetCities,
       phone: doc.targetPhone,
     });
-    // eslint-disable-next-line no-await-in-loop
-    const recipients = await User.find({ ...audFilter, isBlocked: false })
-      .select("pushTokens")
-      .lean();
-    const tokens = recipients
-      .flatMap((u) => (u.pushTokens ?? []).map((t) => t.token))
-      .filter(Boolean);
-
-    // eslint-disable-next-line no-await-in-loop
-    const result = await sendPush(tokens, {
-      title: doc.title,
-      body: doc.body,
-      imageUrl: doc.imageUrl ?? undefined,
-      data: { deepLink: doc.deepLink ?? "", notificationId: String(doc._id) },
-    });
-
     doc.sentAt = new Date();
-    if (result.skipped) {
-      doc.deliveredCount = 0;
-      doc.status = "sent";
-    } else {
-      doc.deliveredCount = result.successCount;
-      doc.status = result.successCount === 0 && tokens.length > 0 ? "failed" : "sent";
-    }
+    // eslint-disable-next-line no-await-in-loop
+    await dispatchPush(doc, audFilter);
     // eslint-disable-next-line no-await-in-loop
     await doc.save();
 
@@ -221,21 +257,26 @@ export const dispatchDuePushNotifications = async () => {
     await createAdminNotification({
       type: "push",
       title: `Scheduled push sent: ${doc.title}`,
-      message: `Delivered to ${doc.deliveredCount}/${doc.totalRecipients} recipients`,
+      message: `Accepted by FCM for ${doc.deliveredCount}/${doc.attemptedTokenCount} device(s)`,
       link: "/notifications",
       severity: "success",
       dedupeKey: `push-sent-${doc._id}`,
     });
     dispatched += 1;
   }
-  if (dispatched) logger.info({ dispatched }, "Dispatched scheduled push notifications.");
+  if (dispatched)
+    logger.info({ dispatched }, "Dispatched scheduled push notifications.");
   return dispatched;
 };
 
 export const history = async (q) => {
   const { page, limit, skip } = parsePagination(q);
   const [docs, total] = await Promise.all([
-    PushNotification.find().sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    PushNotification.find()
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
     PushNotification.countDocuments({}),
   ]);
   return {
@@ -258,18 +299,25 @@ export const stats = async (id) => {
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Notification not found");
   const total = doc.totalRecipients ?? 0;
   const delivered = doc.deliveredCount ?? 0;
+  const attempted = doc.attemptedTokenCount ?? 0;
+  const reachable = doc.reachableRecipients ?? 0;
   const opens = doc.openCount ?? 0;
-  const deliveryRate = total > 0 ? Number(((delivered / total) * 100).toFixed(2)) : 0;
-  const openRate = delivered > 0 ? Number(((opens / delivered) * 100).toFixed(2)) : 0;
+  const deliveryRate =
+    attempted > 0 ? Number(((delivered / attempted) * 100).toFixed(2)) : 0;
+  const openRate =
+    delivered > 0 ? Number(((opens / delivered) * 100).toFixed(2)) : 0;
   return {
     id: doc._id,
     title: doc.title,
     target: doc.target,
     targetLabel: doc.targetLabel,
     totalRecipients: total,
+    reachableRecipients: reachable,
+    attemptedTokenCount: attempted,
     deliveredCount: delivered,
     openCount: opens,
-    failedCount: Math.max(0, total - delivered),
+    failedCount: Math.max(0, attempted - delivered),
+    failureReason: doc.failureReason ?? null,
     deliveryRate,
     openRate,
     status: doc.status,
@@ -304,7 +352,15 @@ export const createAdminNotification = async ({
     if (existing) return null;
   }
   try {
-    return await AdminNotification.create({ type, title, message, link, severity, dedupeKey, meta });
+    return await AdminNotification.create({
+      type,
+      title,
+      message,
+      link,
+      severity,
+      dedupeKey,
+      meta,
+    });
   } catch (err) {
     // A unique race on dedupeKey is fine — the alert already exists.
     if (err?.code === 11000) return null;
@@ -313,11 +369,18 @@ export const createAdminNotification = async ({
 };
 
 export const feed = async (q) => {
-  const { page, limit, skip } = parsePagination(q, { defLimit: 20, maxLimit: 50 });
+  const { page, limit, skip } = parsePagination(q, {
+    defLimit: 20,
+    maxLimit: 50,
+  });
   const filter = {};
   if (q.unread === "true" || q.unread === true) filter.read = false;
   const [docs, total, unread] = await Promise.all([
-    AdminNotification.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    AdminNotification.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
     AdminNotification.countDocuments(filter),
     AdminNotification.countDocuments({ read: false }),
   ]);
@@ -353,10 +416,18 @@ export const cancel = async (id, req) => {
   const doc = await PushNotification.findById(id);
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Notification not found");
   if (doc.status !== "scheduled") {
-    throw ApiError.badRequest("INVALID_STATE", "Only scheduled notifications can be cancelled");
+    throw ApiError.badRequest(
+      "INVALID_STATE",
+      "Only scheduled notifications can be cancelled",
+    );
   }
   doc.status = "cancelled";
   await doc.save();
-  await writeAudit({ req, action: "notification.cancel", resource: "notification", resourceId: id });
+  await writeAudit({
+    req,
+    action: "notification.cancel",
+    resource: "notification",
+    resourceId: id,
+  });
   return { cancelled: true };
 };
