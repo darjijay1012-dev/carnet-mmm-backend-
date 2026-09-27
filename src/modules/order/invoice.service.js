@@ -1,12 +1,16 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import mongoose from "mongoose";
 import PDFDocument from "pdfkit";
 import logger from "../../config/logger.js";
-import { uploadPrivateBuffer, presignGet } from "../../services/s3.service.js";
+import { uploadPrivateBuffer, presignGet, getPrivateObjectBuffer } from "../../services/s3.service.js";
 import Settings, { DEFAULT_SETTINGS } from "../admin/models/settings.model.js";
 import Product from "../product/product.model.js";
 import Counter from "./counter.model.js";
+import User from "../user/user.model.js";
+import { sendMail } from "../../services/mail.service.js";
+import { renderInvoiceHtml } from "./invoice.template.js";
 
 /**
  * Tax invoice PDF generation.
@@ -870,27 +874,159 @@ export const ensureInvoice = async (order) => {
     return { number: order.invoice.number, key: order.invoice.key, warnings };
   }
 
-  const fyYear = fyYearFor(new Date());
-  const number = await nextInvoiceNumber(fyYear);
-  const issuedAt = new Date();
+  // Reuse a number already stamped on this order. A previous attempt may have
+  // allocated one and then failed at storage; allocating again would issue a
+  // second number for the same sale.
+  let { number, fyYear, issuedAt } = order.invoice ?? {};
+  if (!number) {
+    fyYear = fyYearFor(new Date());
+    number = await nextInvoiceNumber(fyYear);
+    issuedAt = new Date();
+  }
+  fyYear = fyYear ?? fyYearFor(issuedAt ?? new Date());
+  issuedAt = issuedAt ?? new Date();
 
   // Stamp the number onto the document before rendering — the PDF prints it.
-  order.invoice = { ...(order.invoice ?? {}), number, fyYear, issuedAt, generated: false };
+  order.set("invoice.number", number);
+  order.set("invoice.fyYear", fyYear);
+  order.set("invoice.issuedAt", issuedAt);
 
   const productMap = await loadProductMap(order);
   const buffer = await generateInvoicePdf(order.toObject ? order.toObject() : order, settings, productMap);
 
+  // Object storage is where the issued copy lives, but it must not decide
+  // whether a customer can get their invoice. If the upload fails the number is
+  // still persisted (so it is never reissued), `key` stays null, and the next
+  // request re-renders from the same order snapshot and retries the upload.
   const key = invoiceKeyFor(fyYear, order._id);
-  await uploadPrivateBuffer({ key, body: buffer, contentType: "application/pdf" });
+  let storedKey = null;
+  try {
+    await uploadPrivateBuffer({ key, body: buffer, contentType: "application/pdf" });
+    storedKey = key;
+  } catch (err) {
+    warnings.push("INVOICE_STORAGE_UNAVAILABLE");
+    logger.error({ err, orderId: order._id, invoiceNumber: number }, "invoice upload failed; serving the PDF directly");
+  }
 
-  // Persist only after the upload succeeds. Flipping `generated` first would
-  // permanently mark the order invoiced with no object behind the key.
-  order.invoice.key = key;
-  order.invoice.generated = true;
+  order.set("invoice.key", storedKey);
+  order.set("invoice.generated", true);
   await order.save();
 
-  logger.info({ orderId: order._id, invoiceNumber: number, key }, "invoice generated");
-  return { number, key, warnings, buffer };
+  logger.info({ orderId: order._id, invoiceNumber: number, key: storedKey }, "invoice generated");
+  return { number, key: storedKey, warnings, buffer };
+};
+
+/**
+ * The issued invoice's PDF bytes, generating it first if needed.
+ * Used by downloads and the invoice email.
+ */
+export const getInvoicePdf = async (order) => {
+  const out = await ensureInvoice(order);
+  const bytes = out.buffer ?? (await getPrivateObjectBuffer(out.key));
+  return { ...out, bytes, filename: invoiceFilename(out.number) };
+};
+
+let logoDataUri;
+const logoAsDataUri = () => {
+  if (logoDataUri === undefined) {
+    try {
+      logoDataUri = `data:image/png;base64,${fs.readFileSync(LOGO).toString("base64")}`;
+    } catch {
+      logoDataUri = null;
+    }
+  }
+  return logoDataUri;
+};
+
+/**
+ * HTML version of the invoice (see invoice.template.js). The order must already
+ * carry its invoice number — call ensureInvoice first.
+ *
+ * @param {object} order
+ * @param {object} [opts]
+ * @param {boolean} [opts.email]   Email body: no inline logo, no print bar.
+ * @param {string}  [opts.intro]   HTML-safe greeting shown above the invoice.
+ */
+export const buildInvoiceHtml = async (order, { email = false, intro } = {}) => {
+  const settings = await loadSettings();
+  const productMap = await loadProductMap(order);
+  const plain = order.toObject ? order.toObject() : order;
+  const f = computeTax(plain, productMap, settings);
+  const meta = {
+    title: settings?.tax?.gstNumber ? "TAX INVOICE" : "INVOICE",
+    number: plain.invoice?.number ?? "—",
+    issuedAt: plain.invoice?.issuedAt ?? new Date(),
+  };
+  return renderInvoiceHtml({
+    order: plain,
+    settings,
+    f,
+    meta,
+    fmt: { formatINR, formatDate, amountInWords },
+    colours: COLOURS,
+    logoDataUri: email ? null : logoAsDataUri(),
+    intro,
+    printable: !email,
+  });
+};
+
+const escapeHtml = (v) =>
+  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+/**
+ * Email the invoice: HTML invoice in the body, PDF attached.
+ *
+ * @param {import('mongoose').Document} order
+ * @param {object} [opts]
+ * @param {string} [opts.to]       Recipient; defaults to the customer's account email.
+ * @param {string} [opts.message]  Optional note from the admin, shown above the invoice.
+ * @returns {Promise<{ to: string, number: string }>}
+ */
+export const emailInvoice = async (order, { to, message } = {}) => {
+  let recipient = to?.trim();
+  let customerName = order.address?.name ?? "";
+  if (!recipient) {
+    const user = await User.findById(order.userId).select("email name").lean();
+    recipient = user?.email;
+    customerName = customerName || user?.name || "";
+  }
+  if (!recipient) {
+    const err = new Error("This customer has no email address on file. Enter one to send the invoice.");
+    err.code = "NO_RECIPIENT";
+    throw err;
+  }
+
+  const { number, bytes, filename } = await getInvoicePdf(order);
+  const settings = await loadSettings();
+  const store = settings?.general?.storeName ?? "Carnet MMM";
+
+  const greeting = customerName ? `Hi ${escapeHtml(customerName.split(" ")[0])},` : "Hello,";
+  const note = message?.trim()
+    ? `<p style="margin:0 0 10px">${escapeHtml(message.trim()).replace(/\n/g, "<br>")}</p>`
+    : "";
+  const intro =
+    `<p style="margin:0 0 10px">${greeting}</p>` +
+    note +
+    `<p style="margin:0">Please find the invoice <b>${escapeHtml(number)}</b> for your order ` +
+    `<b>#${escapeHtml(order.orderNumber)}</b> below. A PDF copy is attached for your records.</p>`;
+
+  const html = await buildInvoiceHtml(order, { email: true, intro });
+  const text =
+    `${greeting.replace(/<[^>]+>/g, "")}\n\n` +
+    (message?.trim() ? `${message.trim()}\n\n` : "") +
+    `Your invoice ${number} for order #${order.orderNumber} is attached as a PDF.\n\n— ${store}`;
+
+  await sendMail({
+    to: recipient,
+    subject: `Invoice ${number} for your ${store} order #${order.orderNumber}`,
+    html,
+    text,
+    attachments: [{ filename, content: bytes, contentType: "application/pdf" }],
+    critical: true,
+  });
+
+  logger.info({ orderId: order._id, invoiceNumber: number, to: recipient }, "invoice emailed");
+  return { to: recipient, number };
 };
 
 /** Fresh presigned GET. Short-lived — the URL is a bearer token for a PII document. */

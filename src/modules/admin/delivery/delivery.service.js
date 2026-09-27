@@ -4,6 +4,7 @@ import ApiError from "../../../utils/ApiError.js";
 import { buildMeta, parsePagination } from "../admin.response.js";
 import { ORDER_STATUS_FROM_DB, ORDER_STATUS_TO_DB } from "../admin.mappers.js";
 import { advanceTimeline } from "../../order/timeline.util.js";
+import { notifyOrderStatus } from "../../order/orderNotify.js";
 import { writeAudit } from "../models/auditLog.model.js";
 import { courierLabel } from "../../../services/couriers.js";
 
@@ -76,6 +77,7 @@ const findOrder = (id) => Order.findOne({ $or: [{ _id: id }, { orderNumber: id }
 export const updateTracking = async (orderId, body, req) => {
   const doc = await findOrder(orderId);
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
+  const previousStatus = doc.status;
   doc.status = ORDER_STATUS_TO_DB[body.status];
   if (body.awb !== undefined) doc.awb = body.awb;
   if (body.courier !== undefined) doc.courier = body.courier;
@@ -86,6 +88,7 @@ export const updateTracking = async (orderId, body, req) => {
   if (body.eta) doc.expectedDeliveryAt = new Date(body.eta);
   advanceTimeline(doc, doc.status);
   await doc.save();
+  await notifyOrderStatus(doc, { previousStatus });
   await writeAudit({ req, action: "delivery.tracking", resource: "order", resourceId: doc._id, after: body });
   return toDelivery(doc.toObject());
 };

@@ -11,7 +11,9 @@ import { evaluateCoupon } from "../coupon/coupon.service.js";
 import { CouponUsage } from "../coupon/coupon.model.js";
 import { createOrder as createRzpOrder, createRefund } from "../../services/razorpay.service.js";
 import { resolvePaymentPolicy } from "../admin/settings/paymentPolicy.js";
-import Order, { Refund } from "./order.model.js";
+import Order, { Refund, Return } from "./order.model.js";
+import { returnSummary, RETURN_STATUS_LABELS } from "./returns.controller.js";
+import { NO_INVOICE_STATUSES } from "./invoice.service.js";
 import { courierLabel, trackingUrl } from "../../services/couriers.js";
 
 const STATUS_LABELS = {
@@ -66,11 +68,15 @@ const orderListItem = (o) => ({
   active: ACTIVE_STATUSES.includes(o.status),
 });
 
-const orderResponse = (o) => ({
+const orderResponse = (o, ret = null) => ({
   id: o._id,
   orderNumber: o.orderNumber,
   status: o.status,
-  statusLabel: STATUS_LABELS[o.status] ?? o.status,
+  // A returned order reads as its return's progress ("Refund Initiated"),
+  // which is what the customer actually wants to know.
+  statusLabel:
+    (o.status === "returned" && ret && RETURN_STATUS_LABELS[ret.status]) ||
+    (STATUS_LABELS[o.status] ?? o.status),
   items: o.items,
   subtotal: o.subtotal,
   delivery: o.delivery,
@@ -94,6 +100,9 @@ const orderResponse = (o) => ({
   courierLabel: courierLabel(o.courier),
   trackingUrl: trackingUrl(o.courier, o.awb),
   invoiceUrl: o.invoiceUrl,
+  invoiceAvailable: !NO_INVOICE_STATUSES.includes(o.status),
+  invoiceNumber: o.invoice?.number ?? null,
+  returnRequest: returnSummary(ret),
   placedAt: o.placedAt,
   expectedDelivery: o.expectedDeliveryAt,
 });
@@ -359,7 +368,8 @@ export const listOrders = async (userId, query) => {
 export const getOrder = async (userId, id) => {
   const order = await Order.findOne({ _id: id, userId });
   if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
-  return orderResponse(order);
+  const ret = await Return.findOne({ orderId: order._id }).sort({ createdAt: -1 }).lean();
+  return orderResponse(order, ret);
 };
 
 export const cancelOrder = async (userId, id, { reason, notes }) => {

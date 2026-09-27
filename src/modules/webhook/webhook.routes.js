@@ -8,6 +8,7 @@ import env from "../../config/env.js";
 import Order from "../order/order.model.js";
 import { Refund } from "../order/order.model.js";
 import { enqueue } from "../notification/notification.service.js";
+import { notifyOrderStatus } from "../order/orderNotify.js";
 import { verifyWebhookSignature } from "../../services/razorpay.service.js";
 
 const router = Router();
@@ -53,7 +54,7 @@ router.post(
                 type: "order_confirmed",
                 title: `Order ${order.orderNumber} confirmed`,
                 body: "We've received your payment. Your order is being prepared.",
-                deepLink: `/order/${order.orderNumber}`,
+                deepLink: `/order/${order._id}`,
                 iconKey: "check",
                 tintKey: "success",
               });
@@ -119,6 +120,7 @@ router.post(
     };
     const target = statusMap[String(evt?.current_status ?? evt?.status ?? "").toLowerCase()];
     if (target) {
+      const previousStatus = order.status;
       order.status = target;
       const entry = order.timeline.find((t) => t.code === target);
       if (entry) {
@@ -127,15 +129,9 @@ router.post(
         entry.upcoming = false;
       }
       await order.save();
-      await enqueue({
-        userId: order.userId,
-        type: `order_${target}`,
-        title: `Order ${order.orderNumber} ${target.replace(/_/g, " ")}`,
-        body: `Tracking updated by your courier.`,
-        deepLink: `/order/${order.orderNumber}/track`,
-        iconKey: "box",
-        tintKey: "primary",
-      });
+      // Couriers resend the same status (every in_transit scan maps to
+      // dispatched); previousStatus keeps that from spamming the customer.
+      await notifyOrderStatus(order, { previousStatus });
     }
 
     return ok(res, { received: true });

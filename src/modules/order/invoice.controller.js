@@ -1,12 +1,11 @@
 import asyncHandler from "../../utils/asyncHandler.js";
 import ApiError from "../../utils/ApiError.js";
 import { ok } from "../../utils/ApiResponse.js";
-import { getPrivateObjectBuffer } from "../../services/s3.service.js";
 import Order from "./order.model.js";
 import {
   ensureInvoice,
+  getInvoicePdf,
   signedInvoiceUrl,
-  invoiceFilename,
   NO_INVOICE_STATUSES,
 } from "./invoice.service.js";
 
@@ -37,23 +36,26 @@ export const getInvoice = asyncHandler(async (req, res) => {
     );
   }
 
-  const { number, key, warnings, buffer } = await ensureInvoice(order);
-  const wantsDownload = req.query.download === "1";
-
-  if (wantsDownload) {
-    // Reuse the buffer when this request generated it; otherwise fetch it back.
-    const bytes = buffer ?? (await getPrivateObjectBuffer(key));
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${invoiceFilename(number)}"`);
-    res.setHeader("Content-Length", bytes.length);
-    res.setHeader("Cache-Control", "private, no-store");
-    return res.status(200).end(bytes);
+  if (req.query.download === "1" || req.path.endsWith(".pdf")) {
+    const { bytes, filename } = await getInvoicePdf(order);
+    return sendPdf(res, bytes, filename);
   }
 
+  const { number, key, warnings } = await ensureInvoice(order);
   // Signed fresh on every request — stored URLs expire, which is why the schema
-  // persists the object key instead.
-  const url = await signedInvoiceUrl(key, { number });
+  // persists the object key instead. No key means storage was unavailable when
+  // the invoice was issued; clients fall back to `?download=1`.
+  const url = key ? await signedInvoiceUrl(key, { number }) : null;
   return ok(res, { number, url, warnings });
 });
+
+/** Stream PDF bytes as a file download. Shared with the admin invoice route. */
+export const sendPdf = (res, bytes, filename, { inline = false } = {}) => {
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${filename}"`);
+  res.setHeader("Content-Length", bytes.length);
+  res.setHeader("Cache-Control", "private, no-store");
+  return res.status(200).end(bytes);
+};
 
 export default { getInvoice };

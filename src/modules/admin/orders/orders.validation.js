@@ -48,3 +48,16 @@ export const bulkStatusSchema = z.object({
   status: z.enum(ADMIN_ORDER_STATUSES),
   note: z.string().trim().max(500).optional(),
 });
+
+export const invoiceEmailSchema = z.object({
+  // Empty/omitted → the customer's account email.
+  to: z
+    .string()
+    .trim()
+    .max(254)
+    .optional()
+    .nullable()
+    .transform((v) => (v ? v.toLowerCase() : undefined))
+    .refine((v) => v === undefined || z.string().email().safeParse(v).success, "Enter a valid email address"),
+  message: z.string().trim().max(1000).optional().nullable(),
+});

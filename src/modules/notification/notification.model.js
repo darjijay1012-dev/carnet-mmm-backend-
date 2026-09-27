@@ -44,6 +44,9 @@ export const NOTIFICATION_TYPES = [
   "birthday",
   "reorder_reminder",
   "review_request",
+  // --- added 2026-09-27: return desk outcomes ---
+  "return_rejected",
+  "refund_initiated",
 ];
 
 const notificationSchema = new Schema(

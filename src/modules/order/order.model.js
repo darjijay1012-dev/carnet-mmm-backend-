@@ -70,6 +70,10 @@ const refundSchema = new Schema(
     _id: { type: String, default: newRefundId },
     paymentId: { type: String, required: true, index: true },
     orderId: { type: String, required: true, index: true },
+    // Set when the refund settles a return; null for cancellation refunds.
+    returnId: { type: String, default: null, index: true },
+    method: { type: String, enum: ["razorpay", "wallet", "manual", null], default: null },
+    idempotencyKey: { type: String, default: null, index: { sparse: true } },
     amount: { type: Number, required: true },
     status: {
       type: String,

@@ -1,8 +1,10 @@
 import { z } from "zod";
 
+// Status accepts DB codes and legacy display labels; the service normalises.
 export const listSchema = z
   .object({
-    status: z.enum(["All", "Pending", "Approved", "Rejected", "Refund Initiated", "Completed"]).optional(),
+    status: z.string().trim().max(32).optional(),
+    search: z.string().trim().max(100).optional(),
     page: z.coerce.number().int().positive().optional(),
     limit: z.coerce.number().int().positive().max(100).optional(),
   })

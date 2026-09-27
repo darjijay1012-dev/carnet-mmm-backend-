@@ -60,9 +60,14 @@ const recipients = (to) =>
  * so without it a stalled provider would reintroduce exactly the open-ended
  * hang that moving off SMTP was meant to eliminate.
  */
-const sendViaHttp = async (provider, { to, subject, text, html }) => {
+const sendViaHttp = async (provider, { to, subject, text, html, attachments = [] }) => {
   const from = parseFrom(defaultFrom());
   const list = recipients(to);
+  // Both APIs take attachments as base64 strings inside the JSON body.
+  const encoded = attachments.map((a) => ({
+    filename: a.filename,
+    content: Buffer.isBuffer(a.content) ? a.content.toString("base64") : Buffer.from(a.content).toString("base64"),
+  }));
 
   const [url, headers, body] =
     provider === "brevo"
@@ -75,6 +80,7 @@ const sendViaHttp = async (provider, { to, subject, text, html }) => {
             subject,
             ...(html ? { htmlContent: html } : {}),
             ...(text ? { textContent: text } : {}),
+            ...(encoded.length ? { attachment: encoded.map((a) => ({ name: a.filename, content: a.content })) } : {}),
           },
         ]
       : [
@@ -86,6 +92,7 @@ const sendViaHttp = async (provider, { to, subject, text, html }) => {
             subject,
             ...(html ? { html } : {}),
             ...(text ? { text } : {}),
+            ...(encoded.length ? { attachments: encoded } : {}),
           },
         ];
 
@@ -147,8 +154,10 @@ export const isMailConfigured = () => activeProvider() !== null;
  * to log and move on. A login code is the opposite: if it was not sent, the
  * caller has to know, otherwise the user sits on an OTP screen waiting for mail
  * that will never arrive and has no way to tell that from a slow inbox.
+ *
+ * `attachments` is `[{ filename, content: Buffer, contentType? }]`.
  */
-export const sendMail = async ({ to, subject, text, html, critical = false }) => {
+export const sendMail = async ({ to, subject, text, html, attachments = [], critical = false }) => {
   const provider = activeProvider();
   if (!provider) {
     if (critical) {
@@ -161,7 +170,7 @@ export const sendMail = async ({ to, subject, text, html, critical = false }) =>
 
   try {
     if (provider !== "smtp") {
-      const out = await sendViaHttp(provider, { to, subject, text, html });
+      const out = await sendViaHttp(provider, { to, subject, text, html, attachments });
       logger.debug({ provider, to, messageId: out.messageId }, "Mail sent.");
       return out;
     }
@@ -172,6 +181,11 @@ export const sendMail = async ({ to, subject, text, html, critical = false }) =>
       subject,
       text,
       html,
+      attachments: attachments.map((a) => ({
+        filename: a.filename,
+        content: a.content,
+        ...(a.contentType ? { contentType: a.contentType } : {}),
+      })),
     });
     return { sent: true, messageId: info.messageId };
   } catch (err) {

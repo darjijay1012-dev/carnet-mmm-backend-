@@ -1,8 +1,16 @@
 import Order from "../../order/order.model.js";
+import User from "../../user/user.model.js";
 import ApiError from "../../../utils/ApiError.js";
 import logger from "../../../config/logger.js";
 import { advanceTimeline } from "../../order/timeline.util.js";
-import { ensureInvoice } from "../../order/invoice.service.js";
+import {
+  ensureInvoice,
+  getInvoicePdf,
+  buildInvoiceHtml,
+  emailInvoice,
+  NO_INVOICE_STATUSES,
+} from "../../order/invoice.service.js";
+import { notifyOrderStatus } from "../../order/orderNotify.js";
 import { writeAudit } from "../models/auditLog.model.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import {
@@ -59,6 +67,8 @@ const toOrder = (o) => ({
     by: "System",
   })),
   internalNote: o.internalNote ?? null,
+  invoiceAvailable: !NO_INVOICE_STATUSES.includes(o.status),
+  invoiceNumber: o.invoice?.number ?? null,
 });
 
 const buildFilter = (q) => {
@@ -145,7 +155,14 @@ const issueInvoiceOnConfirm = async (doc) => {
 export const getById = async (id) => {
   const doc = await findOrderByAnyId(id);
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
-  return toOrder(doc.toObject());
+  const out = toOrder(doc.toObject());
+  // The address snapshot carries no email; the account does. Used as the
+  // default recipient for the invoice email.
+  if (!out.customerEmail) {
+    const user = await User.findById(doc.userId).select("email").lean();
+    out.customerEmail = user?.email ?? "";
+  }
+  return out;
 };
 
 export const updateStatus = async (id, body, req) => {
@@ -162,6 +179,7 @@ export const updateStatus = async (id, body, req) => {
   advanceTimeline(doc, doc.status, { note: body.note });
   await doc.save();
   await issueInvoiceOnConfirm(doc);
+  await notifyOrderStatus(doc, { previousStatus: before.status });
   await writeAudit({
     req,
     action: "order.status_update",
@@ -194,10 +212,12 @@ export const cancel = async (id, { reason, refund }, req) => {
   if (doc.status === "delivered") {
     throw ApiError.badRequest("INVALID_STATE", "Delivered orders cannot be cancelled");
   }
+  const previousStatus = doc.status;
   doc.status = "cancelled";
   doc.cancelReason = reason;
   advanceTimeline(doc, "cancelled", { note: reason });
   await doc.save();
+  await notifyOrderStatus(doc, { previousStatus });
   // Refund: caller wires Razorpay; the cancel endpoint just records intent.
   await writeAudit({
     req,
@@ -220,12 +240,15 @@ export const bulkStatus = async ({ ids, status, note }, req) => {
         errors.push({ id: doc.orderNumber ?? doc._id, message: "Delivered order cannot be reverted" });
         continue;
       }
+      const previousStatus = doc.status;
       doc.status = dbStatus;
       advanceTimeline(doc, dbStatus, { note });
       // eslint-disable-next-line no-await-in-loop
       await doc.save();
       // eslint-disable-next-line no-await-in-loop
       await issueInvoiceOnConfirm(doc);
+      // eslint-disable-next-line no-await-in-loop
+      await notifyOrderStatus(doc, { previousStatus });
       modified += 1;
     } catch (e) {
       errors.push({ id: doc.orderNumber ?? doc._id, message: e.message });
@@ -269,4 +292,49 @@ export const exportCsv = async (q) => {
     );
   }
   return { content: lines.join("\n"), filename: `orders-${Date.now()}.csv` };
+};
+
+// ---------------------------------------------------------------------------
+// Invoice
+// ---------------------------------------------------------------------------
+
+const loadInvoiceableOrder = async (id) => {
+  const doc = await findOrderByAnyId(id);
+  if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
+  if (NO_INVOICE_STATUSES.includes(doc.status)) {
+    throw ApiError.conflict(
+      "INVOICE_NOT_AVAILABLE",
+      doc.status === "cancelled"
+        ? "Cancelled orders have no invoice"
+        : "The invoice is issued once the order is confirmed. Confirm the order first.",
+    );
+  }
+  return doc;
+};
+
+export const invoicePdf = async (id) => getInvoicePdf(await loadInvoiceableOrder(id));
+
+export const invoiceHtml = async (id) => {
+  const doc = await loadInvoiceableOrder(id);
+  await ensureInvoice(doc); // stamps the number the preview prints
+  return buildInvoiceHtml(doc);
+};
+
+export const invoiceEmail = async (id, { to, message }, req) => {
+  const doc = await loadInvoiceableOrder(id);
+  let result;
+  try {
+    result = await emailInvoice(doc, { to, message });
+  } catch (err) {
+    if (err.code === "NO_RECIPIENT") throw ApiError.badRequest("NO_RECIPIENT", err.message, { field: "to" });
+    throw err;
+  }
+  await writeAudit({
+    req,
+    action: "order.invoice_email",
+    resource: "order",
+    resourceId: doc._id,
+    meta: { to: result.to, invoiceNumber: result.number },
+  });
+  return { sent: true, to: result.to, invoiceNumber: result.number };
 };
