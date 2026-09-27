@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COURIER_KEYS } from "../../../services/couriers.js";
 import { ADMIN_ORDER_STATUSES } from "../admin.mappers.js";
 
 export const listOrdersSchema = z
@@ -18,6 +19,9 @@ export const listOrdersSchema = z
 export const updateStatusSchema = z.object({
   status: z.enum(ADMIN_ORDER_STATUSES),
   awb: z.string().trim().optional(),
+  // Constrained to the registry so a typo can't produce an order whose
+  // tracking link silently resolves to nothing.
+  courier: z.enum(COURIER_KEYS).optional(),
   agent: z.string().trim().optional(),
   note: z.string().trim().optional(),
 });

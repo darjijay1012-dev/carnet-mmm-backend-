@@ -11,6 +11,7 @@ import {
   PAYMENT_METHOD_FROM_DB,
   PAYMENT_METHOD_TO_DB,
 } from "../admin.mappers.js";
+import { courierLabel, trackingUrl } from "../../../services/couriers.js";
 
 const adminPaymentMethod = (payment) => {
   if (!payment) return "UPI";
@@ -47,6 +48,9 @@ const toOrder = (o) => ({
   status: ORDER_STATUS_FROM_DB[o.status] ?? "Placed",
   date: o.placedAt ?? o.createdAt,
   awb: o.awb,
+  courier: o.courier ?? null,
+  courierLabel: courierLabel(o.courier),
+  trackingUrl: trackingUrl(o.courier, o.awb),
   agent: o.deliveryAgent?.name ?? null,
   zone: o.zone ?? "—",
   timeline: (o.timeline ?? []).map((t) => ({
@@ -150,6 +154,7 @@ export const updateStatus = async (id, body, req) => {
   const before = doc.toObject();
   doc.status = ORDER_STATUS_TO_DB[body.status];
   if (body.awb) doc.awb = body.awb;
+  if (body.courier) doc.courier = body.courier;
   if (body.agent) {
     doc.deliveryAgent = doc.deliveryAgent ?? {};
     doc.deliveryAgent.name = body.agent;
@@ -163,7 +168,7 @@ export const updateStatus = async (id, body, req) => {
     resource: "order",
     resourceId: doc._id,
     before: { status: before.status },
-    after: { status: doc.status, awb: doc.awb },
+    after: { status: doc.status, awb: doc.awb, courier: doc.courier },
   });
   return toOrder(doc.toObject());
 };

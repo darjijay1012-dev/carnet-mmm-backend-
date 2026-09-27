@@ -12,6 +12,7 @@ import { CouponUsage } from "../coupon/coupon.model.js";
 import { createOrder as createRzpOrder, createRefund } from "../../services/razorpay.service.js";
 import { resolvePaymentPolicy } from "../admin/settings/paymentPolicy.js";
 import Order, { Refund } from "./order.model.js";
+import { courierLabel, trackingUrl } from "../../services/couriers.js";
 
 const STATUS_LABELS = {
   pending_payment: "Pending Payment",
@@ -90,6 +91,8 @@ const orderResponse = (o) => ({
   deliveryAgent: o.deliveryAgent,
   awb: o.awb,
   courier: o.courier,
+  courierLabel: courierLabel(o.courier),
+  trackingUrl: trackingUrl(o.courier, o.awb),
   invoiceUrl: o.invoiceUrl,
   placedAt: o.placedAt,
   expectedDelivery: o.expectedDeliveryAt,

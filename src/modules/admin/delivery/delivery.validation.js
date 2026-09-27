@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COURIER_KEYS } from "../../../services/couriers.js";
 
 export const listSchema = z
   .object({
@@ -15,6 +16,7 @@ export const listSchema = z
 export const trackingSchema = z.object({
   status: z.enum(["Packed", "Dispatched", "Out for Delivery", "Delivered"]),
   awb: z.string().optional(),
+  courier: z.enum(COURIER_KEYS).optional(),
   agent: z.string().optional(),
   eta: z.string().optional(),
 });

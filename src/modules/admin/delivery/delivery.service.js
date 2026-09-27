@@ -5,6 +5,7 @@ import { buildMeta, parsePagination } from "../admin.response.js";
 import { ORDER_STATUS_FROM_DB, ORDER_STATUS_TO_DB } from "../admin.mappers.js";
 import { advanceTimeline } from "../../order/timeline.util.js";
 import { writeAudit } from "../models/auditLog.model.js";
+import { courierLabel } from "../../../services/couriers.js";
 
 const toDelivery = (o) => ({
   orderId: o.orderNumber ?? o._id,
@@ -13,6 +14,8 @@ const toDelivery = (o) => ({
   zone: o.zone ?? "—",
   agent: o.deliveryAgent?.name ?? "Unassigned",
   awb: o.awb ?? null,
+  courier: o.courier ?? null,
+  courierLabel: courierLabel(o.courier),
   status: ORDER_STATUS_FROM_DB[o.status] ?? "Placed",
   eta: o.expectedDeliveryAt,
   lastUpdate: o.updatedAt,
@@ -75,6 +78,7 @@ export const updateTracking = async (orderId, body, req) => {
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
   doc.status = ORDER_STATUS_TO_DB[body.status];
   if (body.awb !== undefined) doc.awb = body.awb;
+  if (body.courier !== undefined) doc.courier = body.courier;
   if (body.agent !== undefined) {
     doc.deliveryAgent = doc.deliveryAgent ?? {};
     doc.deliveryAgent.name = body.agent;
