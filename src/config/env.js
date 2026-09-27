@@ -126,8 +126,13 @@ const env = parsed.data;
 
 export const isProd = env.NODE_ENV === "production";
 export const isDev = env.NODE_ENV === "development";
+// Browsers send Origin with no trailing slash ("https://x.vercel.app"), so an
+// entry pasted from the address bar ("https://x.vercel.app/") would never match
+// and every admin request would fail CORS. Normalise entries the same way.
 export const corsOrigins = env.CORS_ORIGINS
-  ? env.CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean)
+  ? env.CORS_ORIGINS.split(",")
+      .map((s) => s.trim().replace(/\/+$/, ""))
+      .filter(Boolean)
   : [];
 
 export default env;
