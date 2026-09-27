@@ -9,7 +9,8 @@ import { getStoreSettings } from "../modules/admin/settings/storeSettings.js";
  *   POST /auth/login                      → bearer token (valid 10 days; cached 1h)
  *   GET  /settings/company/pickup         → pickup locations on the account
  *   POST /orders/create/adhoc             → order_id + shipment_id
- *   POST /courier/assign/awb              → AWB + courier (auto-selected)
+ *   POST /orders/create/return            → reverse pickup (customer → warehouse)
+ *   POST /courier/assign/awb              → AWB + courier (auto-selected; is_return for reverse)
  *   POST /courier/generate/pickup         → pickup scheduled
  *   POST /courier/generate/label          → label PDF URL
  *   POST /orders/cancel                   → cancel on Shiprocket
@@ -116,6 +117,21 @@ export const testConnection = async (override = null) => {
   }
 };
 
+/**
+ * One pickup address as Shiprocket stores it: the named one, else the primary,
+ * else the first. A reverse pickup is delivered back to this address.
+ */
+export const getPickupLocationRow = async (name) => {
+  const data = await api("GET", "/settings/company/pickup");
+  const rows = data?.data?.shipping_address ?? [];
+  return (
+    (name && rows.find((r) => r.pickup_location === name)) ||
+    rows.find((r) => r.is_primary_location) ||
+    rows[0] ||
+    null
+  );
+};
+
 /** Pickup addresses configured on the Shiprocket account. */
 export const listPickupLocations = async () => {
   const data = await api("GET", "/settings/company/pickup");
@@ -182,8 +198,98 @@ const buildAdhocPayload = (order, shipping, customerEmail) => {
     length: shipping.parcelLengthCm,
     breadth: shipping.parcelBreadthCm,
     height: shipping.parcelHeightCm,
-    weight: shipping.parcelWeightKg,
+    // The order's own weight (product weights × qty); the default parcel for
+    // orders placed before weights were recorded.
+    weight: order.deliveryBreakdown?.weightKg > 0 ? order.deliveryBreakdown.weightKg : shipping.parcelWeightKg,
   };
+};
+
+/**
+ * Book a reverse pickup: the courier collects `items` from the customer's
+ * address and delivers them to the store's pickup location.
+ *
+ * @param {object} order   The original order (plain object).
+ * @param {object} ret     The return (plain object; `_id` makes the Shiprocket order id unique).
+ * @param {Array<{name, sku, units, selling_price, hsn}>} items  Lines being returned.
+ * @param {number} weightKg
+ */
+export const createReturnShipment = async (order, ret, items, weightKg) => {
+  const { shipping } = await getStoreSettings();
+  const wh = await getPickupLocationRow(shipping.pickupLocation || process.env.SHIPROCKET_PICKUP_LOCATION || "");
+  if (!wh) throw new Error("No pickup address on the Shiprocket account to send the return to");
+  const addr = order.address ?? {};
+  const cust = splitName(addr.name);
+  const store = splitName(wh.name || "Carnet Store");
+  const subTotal = items.reduce((a, it) => a + it.selling_price * it.units, 0);
+
+  const data = await api("POST", "/orders/create/return", {
+    order_id: `${order.orderNumber ?? order._id}-R${String(ret._id).slice(-4)}`,
+    order_date: formatOrderDate(new Date()),
+    pickup_customer_name: cust.first,
+    pickup_last_name: cust.last,
+    pickup_address: [addr.line1, addr.line2].filter(Boolean).join(", ") || "N/A",
+    pickup_address_2: addr.landmark ?? "",
+    pickup_city: addr.city,
+    pickup_state: addr.state,
+    pickup_country: "India",
+    pickup_pincode: addr.pincode,
+    pickup_email: ret.customerEmail || "orders@carnetmmm.com",
+    pickup_phone: localPhone(addr.phone),
+    pickup_isd_code: "91",
+    shipping_customer_name: store.first,
+    shipping_last_name: store.last,
+    shipping_address: wh.address,
+    shipping_address_2: wh.address_2 ?? "",
+    shipping_city: wh.city,
+    shipping_country: wh.country || "India",
+    shipping_pincode: String(wh.pin_code ?? ""),
+    shipping_state: wh.state,
+    shipping_email: wh.email || "orders@carnetmmm.com",
+    shipping_isd_code: "91",
+    shipping_phone: localPhone(wh.phone),
+    order_items: items,
+    payment_method: "PREPAID",
+    total_discount: 0,
+    sub_total: Math.round(subTotal * 100) / 100,
+    length: shipping.parcelLengthCm,
+    breadth: shipping.parcelBreadthCm,
+    height: shipping.parcelHeightCm,
+    weight: weightKg > 0 ? weightKg : shipping.parcelWeightKg,
+  });
+  if (!data?.shipment_id) {
+    throw new Error(`Shiprocket did not create the return${data?.message ? `: ${data.message}` : ""}`);
+  }
+  return {
+    shiprocketOrderId: data.order_id ? String(data.order_id) : null,
+    shipmentId: String(data.shipment_id),
+  };
+};
+
+/**
+ * Map a courier status on a RETURN shipment to a return status: `picked` once
+ * the courier has the parcel, `item_received` once it is delivered back to the
+ * store. Null for statuses that don't move the return (scheduled, out for
+ * pickup, exceptions).
+ */
+export const mapReturnCourierStatus = (raw) => {
+  const s = String(raw ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (!s) return null;
+  if (s === "delivered" || s === "return_delivered" || s === "rto_delivered") return "item_received";
+  if (
+    [
+      "picked_up",
+      "shipped",
+      "in_transit",
+      "out_for_delivery",
+      "reached_at_destination_hub",
+      "reached_destination_hub",
+      "return_in_transit",
+      "return_picked_up",
+    ].includes(s)
+  ) {
+    return "picked";
+  }
+  return null;
 };
 
 /**
@@ -204,8 +310,11 @@ export const createShipment = async (order, { customerEmail } = {}) => {
 };
 
 /** Let Shiprocket pick the recommended courier and issue the AWB. */
-export const assignAwb = async (shipmentId) => {
-  const data = await api("POST", "/courier/assign/awb", { shipment_id: shipmentId });
+export const assignAwb = async (shipmentId, { isReturn = false } = {}) => {
+  const data = await api("POST", "/courier/assign/awb", {
+    shipment_id: shipmentId,
+    ...(isReturn ? { is_return: 1 } : {}),
+  });
   const d = data?.response?.data ?? {};
   if (!d.awb_code) {
     const why = data?.response?.data?.awb_assign_error || data?.message || "no courier available for this pincode";
@@ -266,6 +375,9 @@ export default {
   testConnection,
   listPickupLocations,
   createShipment,
+  createReturnShipment,
+  getPickupLocationRow,
+  mapReturnCourierStatus,
   assignAwb,
   schedulePickup,
   generateLabel,

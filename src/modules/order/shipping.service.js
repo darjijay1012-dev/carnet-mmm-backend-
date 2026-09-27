@@ -150,7 +150,7 @@ export const labelFor = async (order) => {
 };
 
 /** Current Shiprocket status string from a tracking payload. */
-const currentStatus = (t) => {
+export const currentStatus = (t) => {
   const td = t?.tracking_data ?? t?.[Object.keys(t ?? {})[0]]?.tracking_data;
   return td?.shipment_track?.[0]?.current_status ?? td?.shipment_status_text ?? null;
 };

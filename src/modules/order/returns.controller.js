@@ -2,36 +2,71 @@ import mongoose from "mongoose";
 import asyncHandler from "../../utils/asyncHandler.js";
 import { ok, created } from "../../utils/ApiResponse.js";
 import ApiError from "../../utils/ApiError.js";
-import Order, { Return } from "./order.model.js";
+import Order, { Refund, Return } from "./order.model.js";
 import { advanceTimeline } from "./timeline.util.js";
 import { notifyReturnStatus } from "./orderNotify.js";
+import { courierLabel, trackingUrl } from "../../services/couriers.js";
 
 const ELIGIBLE_RETURN_STATUSES = ["delivered"];
 const RETURN_WINDOW_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Return states that still block a second request for the same order. */
-export const OPEN_RETURN_STATUSES = ["requested", "approved", "picked", "received", "refunded"];
+export const OPEN_RETURN_STATUSES = ["requested", "approved", "picked", "item_received", "received", "refunded"];
 
 /** Customer-facing wording for a return, shown on the order in the app. */
 export const RETURN_STATUS_LABELS = {
   requested: "Return Requested",
   approved: "Return Approved",
   picked: "Return Picked Up",
+  item_received: "Item Received",
   received: "Refund Initiated",
   refunded: "Refunded",
   rejected: "Return Declined",
 };
 
-export const returnSummary = (r) =>
+/** Customer label; an approved return reads "Pickup Scheduled" once it has an AWB. */
+export const returnLabel = (r) =>
+  r.status === "approved" && r.pickup?.awb ? "Pickup Scheduled" : (RETURN_STATUS_LABELS[r.status] ?? r.status);
+
+/** The reverse pickup as the customer sees it, or null before one is booked. */
+export const returnPickupView = (p) =>
+  p?.awb
+    ? {
+        awb: p.awb,
+        courier: p.courier ?? null,
+        courierLabel: p.courierName || courierLabel(p.courier),
+        trackingUrl: trackingUrl(p.courier, p.awb),
+        scheduledAt: p.scheduledAt ?? null,
+        pickedAt: p.pickedAt ?? null,
+        deliveredAt: p.deliveredAt ?? null,
+      }
+    : null;
+
+/** True while a return is live — the order's tracking then follows the return parcel. */
+export const isReturnActive = (r) => Boolean(r) && r.status !== "rejected";
+
+export const returnSummary = (r, refund = null) =>
   r
     ? {
         id: r._id,
         status: r.status,
-        statusLabel: RETURN_STATUS_LABELS[r.status] ?? r.status,
+        statusLabel: returnLabel(r),
         reason: r.reason,
         notes: r.notes ?? null,
         items: r.items,
+        pickup: returnPickupView(r.pickup),
+        refund: refund
+          ? {
+              amount: refund.amount,
+              method: refund.method,
+              status: refund.status,
+              reference: refund.reference ?? null,
+              expectedBy: refund.expectedBy ?? null,
+              processedAt: refund.processedAt ?? null,
+            }
+          : null,
+        events: (r.events ?? []).map((e) => ({ code: e.code, label: e.label, at: e.at })),
         requestedAt: r.createdAt,
         updatedAt: r.updatedAt,
       }
@@ -92,6 +127,7 @@ export const requestReturn = asyncHandler(async (req, res) => {
     notes: req.body.notes || null,
     photos: req.body.photos ?? [],
     status: "requested",
+    events: [{ code: "requested", label: RETURN_STATUS_LABELS.requested, at: new Date() }],
   });
 
   // `returned` is the order's "return in progress" state: it moves the order to
@@ -115,8 +151,9 @@ export const getReturn = asyncHandler(async (req, res) => {
     userId: req.user.id,
   });
   if (!doc) throw ApiError.notFound("RETURN_NOT_FOUND");
+  const refund = await Refund.findOne({ returnId: doc._id }).sort({ createdAt: -1 }).lean();
   return ok(res, {
-    ...returnSummary(doc),
+    ...returnSummary(doc, refund),
     orderId: doc.orderId,
     photos: doc.photos,
     createdAt: doc.createdAt,

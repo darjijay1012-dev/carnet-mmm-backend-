@@ -6,7 +6,8 @@ import ApiError from "../../utils/ApiError.js";
 import logger from "../../config/logger.js";
 import env from "../../config/env.js";
 import Order from "../order/order.model.js";
-import { Refund } from "../order/order.model.js";
+import { Refund, Return } from "../order/order.model.js";
+import { applyReturnCourierStatus, failRefund, settleRefund } from "../order/returnFlow.service.js";
 import { enqueue } from "../notification/notification.service.js";
 import { sendOrderConfirmationEmail } from "../order/orderEmail.js";
 import { verifyWebhookSignature } from "../../services/razorpay.service.js";
@@ -75,14 +76,18 @@ router.post(
           }
           break;
         }
+        // Settling finishes the return (Refunded + customer notified) and
+        // flips the order's payment to refunded once the whole total is back.
         case "refund.processed": {
           const refund = evt.payload?.refund?.entity;
-          if (refund) {
-            await Refund.findOneAndUpdate(
-              { providerRefundId: refund.id },
-              { $set: { status: "processed" } },
-            );
-          }
+          const doc = refund ? await Refund.findOne({ providerRefundId: refund.id }) : null;
+          if (doc) await settleRefund(doc);
+          break;
+        }
+        case "refund.failed": {
+          const refund = evt.payload?.refund?.entity;
+          const doc = refund ? await Refund.findOne({ providerRefundId: refund.id }) : null;
+          if (doc) await failRefund(doc, refund.error_description ?? refund.error_reason ?? null);
           break;
         }
         default:
@@ -111,12 +116,20 @@ router.post(
     const awb = evt?.awb || evt?.awb_code;
     if (!awb) return ok(res, { received: true });
 
+    const raw = evt?.current_status ?? evt?.shipment_status ?? evt?.status ?? "";
+
+    // A return pickup's AWB lives on the return, never on the order.
+    const ret = await Return.findOne({ "pickup.awb": awb });
+    if (ret) {
+      const changed = await applyReturnCourierStatus(ret, raw);
+      return ok(res, { received: true, return: ret._id, status: changed ? ret.status : undefined });
+    }
+
     const order = await Order.findOne({ awb });
     if (!order) return ok(res, { received: true, found: false });
 
     // Shared with the tracking sync, so "IN TRANSIT", "Out For Delivery" etc.
     // map the same way everywhere and an order only ever moves forward.
-    const raw = evt?.current_status ?? evt?.shipment_status ?? evt?.status ?? "";
     const changed = await applyCourierStatus(order, raw);
     await setShipmentFields(order._id, { lastSyncedAt: new Date() });
     if (changed) return ok(res, { received: true, status: order.status });

@@ -1,4 +1,6 @@
-import Order from "../../order/order.model.js";
+import mongoose from "mongoose";
+import Order, { Return } from "../../order/order.model.js";
+import Product from "../../product/product.model.js";
 import User from "../../user/user.model.js";
 import ApiError from "../../../utils/ApiError.js";
 import logger from "../../../config/logger.js";
@@ -22,6 +24,51 @@ import {
 import { courierLabel, trackingUrl } from "../../../services/couriers.js";
 import { autoShip, cancelShipment, labelFor, setShipmentFields, shipOrder } from "../../order/shipping.service.js";
 import { schedulePickup } from "../../../services/shiprocket.service.js";
+import { refundCancelledOrder } from "../../order/order.service.js";
+import { settleRefund } from "../../order/returnFlow.service.js";
+import { OPEN_RETURN_STATUSES, returnLabel, returnPickupView } from "../../order/returns.controller.js";
+
+/**
+ * While a customer's return is open the order's status belongs to the return
+ * flow (Returns page); editing it here would desync the two. And "Return
+ * Requested" can't be set by hand: it has no return request behind it.
+ */
+const assertStatusEditable = async (doc, target) => {
+  if (doc.status === target) return;
+  const open = await Return.findOne({
+    orderId: doc._id,
+    status: mongoose.trusted({ $in: OPEN_RETURN_STATUSES.filter((s) => s !== "refunded") }),
+  }).lean();
+  if (open) {
+    throw ApiError.conflict(
+      "RETURN_IN_PROGRESS",
+      "This order has an open return. Manage pickup and refund from the Returns page.",
+    );
+  }
+  if (target === "returned") {
+    throw ApiError.badRequest(
+      "VALIDATION_ERROR",
+      "Returns are raised by the customer from the app, then handled on the Returns page.",
+    );
+  }
+};
+
+/**
+ * Cancel side effects shared by every admin cancel path: restock the items and
+ * refund a paid online order in full (to the original payment, via Razorpay).
+ * Call before saving the cancelled status, so a failed refund stops the cancel.
+ */
+const cancelEffects = async (doc, reason) => {
+  const refund = await refundCancelledOrder(doc, reason);
+  for (const item of doc.items ?? []) {
+    const update = item.variantId
+      ? Product.updateOne({ _id: item.productId, "variants._id": item.variantId }, { $inc: { "variants.$.stock": item.qty } })
+      : Product.updateOne({ _id: item.productId }, { $inc: { stock: item.qty } });
+    // eslint-disable-next-line no-await-in-loop
+    await update;
+  }
+  return refund;
+};
 
 const adminPaymentMethod = (payment) => {
   if (!payment) return "UPI";
@@ -82,6 +129,8 @@ const toOrder = (o) => ({
     : null,
   invoiceAvailable: !NO_INVOICE_STATUSES.includes(o.status),
   invoiceNumber: o.invoice?.number ?? null,
+  paymentStatus: o.payment?.status ?? null,
+  returnRequest: null,
 });
 
 const buildFilter = (q) => {
@@ -169,6 +218,17 @@ export const getById = async (id) => {
   const doc = await findOrderByAnyId(id);
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
   const out = toOrder(doc.toObject());
+  const ret = await Return.findOne({ orderId: doc._id }).sort({ createdAt: -1 }).lean();
+  if (ret) {
+    out.returnRequest = {
+      id: ret._id,
+      status: ret.status,
+      statusLabel: returnLabel(ret),
+      reason: ret.reason,
+      requestedAt: ret.createdAt,
+      pickup: returnPickupView(ret.pickup),
+    };
+  }
   // The address snapshot carries no email; the account does. Used as the
   // default recipient for the invoice email.
   if (!out.customerEmail) {
@@ -182,7 +242,15 @@ export const updateStatus = async (id, body, req) => {
   const doc = await findOrderByAnyId(id);
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
   const before = doc.toObject();
-  doc.status = ORDER_STATUS_TO_DB[body.status];
+  const target = ORDER_STATUS_TO_DB[body.status];
+  await assertStatusEditable(doc, target);
+  if (target === "cancelled" && before.status === "delivered") {
+    throw ApiError.badRequest("INVALID_STATE", "Delivered orders cannot be cancelled");
+  }
+  const refund = target === "cancelled" && before.status !== "cancelled"
+    ? await cancelEffects(doc, body.note || "Cancelled by store")
+    : null;
+  doc.status = target;
   if (body.awb) doc.awb = body.awb;
   if (body.courier) doc.courier = body.courier;
   if (body.agent) {
@@ -191,6 +259,7 @@ export const updateStatus = async (id, body, req) => {
   }
   advanceTimeline(doc, doc.status, { note: body.note });
   await doc.save();
+  if (refund?.settled) await settleRefund(refund.doc);
   await issueInvoiceOnConfirm(doc);
   await notifyOrderStatus(doc, { previousStatus: before.status });
   if (doc.status === "confirmed") await autoShip(doc, "confirmed");
@@ -203,7 +272,7 @@ export const updateStatus = async (id, body, req) => {
     before: { status: before.status },
     after: { status: doc.status, awb: doc.awb, courier: doc.courier },
   });
-  return toOrder(doc.toObject());
+  return getById(doc._id);
 };
 
 export const updateInternalNote = async (id, { internalNote }, req) => {
@@ -227,22 +296,32 @@ export const cancel = async (id, { reason, refund }, req) => {
   if (doc.status === "delivered") {
     throw ApiError.badRequest("INVALID_STATE", "Delivered orders cannot be cancelled");
   }
+  if (doc.status === "cancelled") {
+    throw ApiError.badRequest("INVALID_STATE", "Order is already cancelled");
+  }
+  await assertStatusEditable(doc, "cancelled");
   const previousStatus = doc.status;
+  // A paid online order is always refunded in full: keeping the money for a
+  // cancelled order is never the intent. `refund` stays in the body for older panels.
+  const refundResult = await cancelEffects(doc, reason);
   doc.status = "cancelled";
   doc.cancelReason = reason;
   advanceTimeline(doc, "cancelled", { note: reason });
   await doc.save();
+  if (refundResult?.settled) await settleRefund(refundResult.doc);
   await notifyOrderStatus(doc, { previousStatus });
   await cancelShipment(doc);
-  // Refund: caller wires Razorpay; the cancel endpoint just records intent.
   await writeAudit({
     req,
     action: "order.cancel",
     resource: "order",
     resourceId: doc._id,
-    meta: { reason, refundRequested: Boolean(refund) },
+    meta: { reason, refundRequested: Boolean(refund), refundId: refundResult?.doc?._id ?? null },
   });
-  return { order: toOrder(doc.toObject()), refundRequested: Boolean(refund) };
+  return {
+    order: await getById(doc._id),
+    refund: refundResult ? { id: refundResult.doc._id, amount: refundResult.doc.amount, status: refundResult.doc.status } : null,
+  };
 };
 
 export const bulkStatus = async ({ ids, status, note }, req) => {
@@ -256,11 +335,20 @@ export const bulkStatus = async ({ ids, status, note }, req) => {
         errors.push({ id: doc.orderNumber ?? doc._id, message: "Delivered order cannot be reverted" });
         continue;
       }
+      // eslint-disable-next-line no-await-in-loop
+      await assertStatusEditable(doc, dbStatus);
       const previousStatus = doc.status;
+      const refund =
+        dbStatus === "cancelled" && previousStatus !== "cancelled"
+          ? // eslint-disable-next-line no-await-in-loop
+            await cancelEffects(doc, note || "Cancelled by store")
+          : null;
       doc.status = dbStatus;
       advanceTimeline(doc, dbStatus, { note });
       // eslint-disable-next-line no-await-in-loop
       await doc.save();
+      // eslint-disable-next-line no-await-in-loop
+      if (refund?.settled) await settleRefund(refund.doc);
       // eslint-disable-next-line no-await-in-loop
       await issueInvoiceOnConfirm(doc);
       // eslint-disable-next-line no-await-in-loop

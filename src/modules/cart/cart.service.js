@@ -3,14 +3,15 @@ import ApiError from "../../utils/ApiError.js";
 import Product from "../product/product.model.js";
 import { evaluateCoupon } from "../coupon/coupon.service.js";
 import Cart from "./cart.model.js";
-import { deliveryFor } from "../admin/settings/storeSettings.js";
+import Address from "../address/address.model.js";
+import { deliveryFor, getStoreSettings, lineWeightKg } from "../admin/settings/storeSettings.js";
 
 // `sanitizeFilter: true` (config/database.js) wraps raw operator objects like
 // `{ $in: [...] }` in `$eq`, which breaks an `_id` lookup. mongoose.trusted()
 // marks the operator as safe so the $in query runs as intended.
 const idIn = (ids) => mongoose.trusted({ $in: ids });
 
-// Delivery fee and free-delivery threshold come from Settings → Shipping.
+// Delivery is priced from Settings → Shipping by cart weight and delivery state.
 
 const getOrCreateCart = async (userId) => {
   const cart = await Cart.findOne({ userId });
@@ -23,7 +24,7 @@ const variantOf = (product, variantId) => {
   return product.variants?.find((v) => v._id === variantId) ?? null;
 };
 
-const buildLine = (product, item) => {
+const buildLine = (product, item, shipping) => {
   const variant = variantOf(product, item.variantId);
   const unitPrice = variant?.salePrice ?? product.salePrice;
   const mrp = variant?.mrp ?? product.mrp;
@@ -40,13 +41,16 @@ const buildLine = (product, item) => {
     mrp,
     qty: item.qty,
     lineTotal: unitPrice * item.qty,
+    weightKg: lineWeightKg(product, item.qty, shipping),
     stock,
   };
 };
 
-const buildSummary = async (lines, appliedCouponCode, userId) => {
+const buildSummary = async (lines, appliedCouponCode, userId, state) => {
   const subtotal = lines.reduce((s, l) => s + l.lineTotal, 0);
-  const delivery = await deliveryFor(subtotal);
+  const weightKg = lines.reduce((s, l) => s + l.weightKg, 0);
+  const shipping = await deliveryFor({ subtotal, weightKg, state });
+  const { delivery } = shipping;
 
   let discount = 0;
   let coupon = null;
@@ -71,19 +75,35 @@ const buildSummary = async (lines, appliedCouponCode, userId) => {
     discount,
     appliedCouponCode: coupon,
     total: Math.max(0, subtotal + delivery - discount),
+    deliveryBreakdown: shipping,
     currency: "INR",
     estimatedDelivery: "Tomorrow by 8 PM",
   };
 };
 
-const hydrate = async (cart) => {
+/**
+ * `state` prices delivery for a known address (checkout quote). Without it the
+ * cart estimates from the customer's default address, or the in-state rate.
+ */
+const hydrate = async (cart, { state } = {}) => {
   const ids = cart.items.map((i) => i.productId);
-  const products = ids.length
-    ? await Product.find({ _id: idIn(ids) }).lean()
-    : [];
+  const [products, { shipping }, defaultAddress] = await Promise.all([
+    ids.length ? Product.find({ _id: idIn(ids) }).lean() : [],
+    getStoreSettings(),
+    state === undefined && cart.userId
+      ? Address.findOne({ userId: cart.userId, isDeleted: false, isDefault: true }).select("state").lean()
+      : null,
+  ]);
   const byId = Object.fromEntries(products.map((p) => [p._id, p]));
-  const lines = cart.items.map((i) => byId[i.productId] ? buildLine(byId[i.productId], i) : null).filter(Boolean);
-  const summary = await buildSummary(lines, cart.appliedCouponCode, cart.userId);
+  const lines = cart.items
+    .map((i) => (byId[i.productId] ? buildLine(byId[i.productId], i, shipping) : null))
+    .filter(Boolean);
+  const summary = await buildSummary(
+    lines,
+    cart.appliedCouponCode,
+    cart.userId,
+    state === undefined ? (defaultAddress?.state ?? null) : state,
+  );
   return { cartId: cart._id, items: lines, summary };
 };
 

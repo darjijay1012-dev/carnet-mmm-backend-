@@ -99,6 +99,31 @@ const RETURN_MESSAGES = {
     iconKey: "check",
     tintKey: "success",
   },
+  // Not a status: sent when the pickup AWB is booked or entered.
+  pickup_scheduled: {
+    type: "return_pickup_scheduled",
+    title: (o) => `Pickup scheduled for your return #${o.orderNumber}`,
+    body: (_o, r) =>
+      r?.pickup?.awb
+        ? `${r.pickup.courierName || "Our courier partner"} will collect the items. Tracking ID: ${r.pickup.awb}.`
+        : "Our courier partner will collect the items shortly.",
+    iconKey: "truck",
+    tintKey: "accent",
+  },
+  picked: {
+    type: "return_picked",
+    title: (o) => `Return picked up for #${o.orderNumber}`,
+    body: () => "The courier has collected your items. We'll start your refund once they reach us.",
+    iconKey: "truck",
+    tintKey: "primary",
+  },
+  item_received: {
+    type: "return_received",
+    title: (o) => `We've received your return for #${o.orderNumber}`,
+    body: () => "Your items reached us. We're checking them and will start your refund shortly.",
+    iconKey: "check",
+    tintKey: "success",
+  },
   rejected: {
     type: "return_rejected",
     title: (o) => `Return request for #${o.orderNumber} declined`,
@@ -120,7 +145,10 @@ const RETURN_MESSAGES = {
   refunded: {
     type: "refund_processed",
     title: (o) => `Refund completed for #${o.orderNumber}`,
-    body: () => "Your refund has been processed. Thank you for shopping with Carnet.",
+    body: (o, _r, extra) =>
+      `${extra?.amount ? `₹${extra.amount} has been refunded` : "Your refund has been processed"}${
+        o.payment?.method === "online" ? " to your original payment method" : ""
+      }. Thank you for shopping with Carnet.`,
     iconKey: "wallet",
     tintKey: "success",
   },
@@ -182,7 +210,7 @@ export const notifyOrderStatus = async (order, { previousStatus } = {}) => {
 export const notifyReturnStatus = async (ret, order, extra = {}) => {
   try {
     if (!ret?.userId || !order) return;
-    const spec = RETURN_MESSAGES[ret.status];
+    const spec = RETURN_MESSAGES[extra.event ?? ret.status];
     if (!spec) return;
     await deliver(
       ret.userId,

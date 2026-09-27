@@ -79,6 +79,12 @@ export const updateTracking = async (orderId, body, req) => {
   const doc = await findOrder(orderId);
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
   const previousStatus = doc.status;
+  if (previousStatus === "returned") {
+    throw ApiError.conflict(
+      "RETURN_IN_PROGRESS",
+      "This order has an open return. Enter the return pickup's tracking on the Returns page.",
+    );
+  }
   doc.status = ORDER_STATUS_TO_DB[body.status];
   if (body.awb !== undefined) doc.awb = body.awb;
   if (body.courier !== undefined) doc.courier = body.courier;

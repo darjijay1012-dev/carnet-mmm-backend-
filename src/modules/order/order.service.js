@@ -9,15 +9,34 @@ import Cart from "../cart/cart.model.js";
 import { hydrateCart, getOrCreateCart } from "../cart/cart.service.js";
 import { evaluateCoupon } from "../coupon/coupon.service.js";
 import { CouponUsage } from "../coupon/coupon.model.js";
-import { createOrder as createRzpOrder, createRefund } from "../../services/razorpay.service.js";
+import { createOrder as createRzpOrder } from "../../services/razorpay.service.js";
 import { resolvePaymentPolicy } from "../admin/settings/paymentPolicy.js";
-import { deliveryFor, getStoreSettings } from "../admin/settings/storeSettings.js";
+import { deliveryFor, getStoreSettings, lineWeightKg } from "../admin/settings/storeSettings.js";
 import { sendOrderConfirmationEmail } from "./orderEmail.js";
 import Order, { Refund, Return } from "./order.model.js";
-import { returnSummary, RETURN_STATUS_LABELS } from "./returns.controller.js";
+import { isReturnActive, returnLabel, returnSummary } from "./returns.controller.js";
 import { NO_INVOICE_STATUSES } from "./invoice.service.js";
 import { courierLabel, trackingUrl } from "../../services/couriers.js";
 import { autoShip, cancelShipment } from "./shipping.service.js";
+import { issueRefund, refundedSoFar, settleRefund } from "./returnFlow.service.js";
+
+/**
+ * Refund whatever is still refundable on a paid online order being cancelled.
+ * Returns `{ doc, settled }`, or null when there is nothing to refund.
+ */
+export const refundCancelledOrder = async (order, reason) => {
+  if (order.payment?.method !== "online" || order.payment?.status !== "paid" || !order.payment.razorpayPaymentId) {
+    return null;
+  }
+  const remaining = Math.round((order.total - (await refundedSoFar(order._id))) * 100) / 100;
+  if (remaining <= 0) return null;
+  return issueRefund(order, {
+    amount: remaining,
+    method: "razorpay",
+    reason: `Cancelled: ${reason}`,
+    idempotencyKey: `cancel-${order._id}`,
+  });
+};
 
 const STATUS_LABELS = {
   pending_payment: "Pending Payment",
@@ -71,18 +90,45 @@ const orderListItem = (o) => ({
   active: ACTIVE_STATUSES.includes(o.status),
 });
 
-const orderResponse = (o, ret = null) => ({
+/**
+ * Which parcel the customer is tracking. While a return is live it is the
+ * return pickup — the outbound AWB is finished and showing it next to a return
+ * reads as if the order were being delivered again. Null until the pickup
+ * has an AWB.
+ */
+export const customerTracking = (o, ret) => {
+  if (isReturnActive(ret)) {
+    const p = ret.pickup;
+    return {
+      trackingFor: "return",
+      awb: p?.awb ?? null,
+      courier: p?.awb ? p.courier : null,
+      courierLabel: p?.awb ? p.courierName || courierLabel(p.courier) : null,
+      trackingUrl: p?.awb ? trackingUrl(p.courier, p.awb) : null,
+    };
+  }
+  return {
+    trackingFor: "delivery",
+    awb: o.awb,
+    courier: o.courier,
+    courierLabel: courierLabel(o.courier),
+    trackingUrl: trackingUrl(o.courier, o.awb),
+  };
+};
+
+const orderResponse = (o, ret = null, refund = null) => ({
   id: o._id,
   orderNumber: o.orderNumber,
   status: o.status,
   // A returned order reads as its return's progress ("Refund Initiated"),
   // which is what the customer actually wants to know.
   statusLabel:
-    (o.status === "returned" && ret && RETURN_STATUS_LABELS[ret.status]) ||
+    (o.status === "returned" && ret && returnLabel(ret)) ||
     (STATUS_LABELS[o.status] ?? o.status),
   items: o.items,
   subtotal: o.subtotal,
   delivery: o.delivery,
+  deliveryBreakdown: o.deliveryBreakdown ?? null,
   discount: o.discount,
   couponCode: o.couponCode,
   total: o.total,
@@ -98,14 +144,11 @@ const orderResponse = (o, ret = null) => ({
   },
   timeline: o.timeline,
   deliveryAgent: o.deliveryAgent,
-  awb: o.awb,
-  courier: o.courier,
-  courierLabel: courierLabel(o.courier),
-  trackingUrl: trackingUrl(o.courier, o.awb),
+  ...customerTracking(o, ret),
   invoiceUrl: o.invoiceUrl,
   invoiceAvailable: !NO_INVOICE_STATUSES.includes(o.status),
   invoiceNumber: o.invoice?.number ?? null,
-  returnRequest: returnSummary(ret),
+  returnRequest: returnSummary(ret, refund),
   placedAt: o.placedAt,
   expectedDelivery: o.expectedDeliveryAt,
 });
@@ -118,7 +161,8 @@ export const quote = async (userId, { addressId, couponCode }) => {
   if (!address) throw ApiError.notFound("ADDRESS_NOT_FOUND");
   if (!cartDoc.items.length) throw ApiError.badRequest("CART_EMPTY", "Cart is empty");
 
-  const hydrated = await hydrateCart(cartDoc);
+  // Priced for this address's state: in-state and out-of-state rates differ.
+  const hydrated = await hydrateCart(cartDoc, { state: address.state });
   const code = couponCode ?? cartDoc.appliedCouponCode;
   let discount = 0;
   if (code) {
@@ -143,6 +187,7 @@ export const quote = async (userId, { addressId, couponCode }) => {
     items: hydrated.items,
     subtotal,
     delivery,
+    deliveryBreakdown: hydrated.summary.deliveryBreakdown,
     discount,
     total,
     couponCode: code ?? null,
@@ -208,6 +253,8 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
 
       const items = [];
       let subtotal = 0;
+      let weightKg = 0;
+      const { shipping } = await getStoreSettings();
 
       for (const it of cartDoc.items) {
         const product = byId[it.productId];
@@ -236,7 +283,9 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
         }
 
         const lineTotal = unitPrice * it.qty;
+        const lineWeight = lineWeightKg(product, it.qty, shipping);
         subtotal += lineTotal;
+        weightKg += lineWeight;
         items.push({
           productId: product._id,
           variantId: it.variantId,
@@ -255,10 +304,12 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
           sku: variant?.sku ?? product.sku ?? null,
           hsnCode: product.hsnCode ?? null,
           gstRate: product.gstRate ?? null,
+          weightKg: lineWeight,
         });
       }
 
-      const delivery = await deliveryFor(subtotal);
+      const deliveryBreakdown = await deliveryFor({ subtotal, weightKg, state: address.state });
+      const { delivery } = deliveryBreakdown;
       const code = couponCode ?? cartDoc.appliedCouponCode;
       let discount = 0;
       let couponDoc = null;
@@ -288,6 +339,7 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
             items,
             subtotal,
             delivery,
+            deliveryBreakdown,
             discount,
             couponCode: code ?? null,
             total,
@@ -386,7 +438,8 @@ export const getOrder = async (userId, id) => {
   const order = await Order.findOne({ _id: id, userId });
   if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
   const ret = await Return.findOne({ orderId: order._id }).sort({ createdAt: -1 }).lean();
-  return orderResponse(order, ret);
+  const refund = ret ? await Refund.findOne({ returnId: ret._id }).sort({ createdAt: -1 }).lean() : null;
+  return orderResponse(order, ret, refund);
 };
 
 export const cancelOrder = async (userId, id, { reason, notes }) => {
@@ -400,23 +453,10 @@ export const cancelOrder = async (userId, id, { reason, notes }) => {
   order.cancelNotes = notes ?? null;
   order.timeline.push({ code: "cancelled", label: "Cancelled", at: new Date(), done: true });
 
-  if (order.payment.method === "online" && order.payment.status === "paid") {
-    const refund = await createRefund({
-      paymentId: order.payment.razorpayPaymentId,
-      amountInPaise: order.total * 100,
-      notes: { reason, orderId: order._id },
-    });
-    await Refund.create({
-      paymentId: order.payment._id,
-      orderId: order._id,
-      amount: order.total,
-      status: refund.status === "processed" ? "processed" : "pending",
-      expectedBy: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000),
-      providerRefundId: refund.id,
-    });
-    order.payment.status = "refunded";
-    order.payment.refundedAt = new Date();
-  }
+  // Paid online: the full amount goes back to the original payment method.
+  // Refund first — a gateway failure then leaves the order uncancelled
+  // instead of cancelled with the customer's money kept.
+  const refund = await refundCancelledOrder(order, reason);
 
   // restock — best effort
   for (const item of order.items) {
@@ -431,8 +471,9 @@ export const cancelOrder = async (userId, id, { reason, notes }) => {
   }
 
   await order.save();
+  if (refund?.settled) await settleRefund(refund.doc);
   cancelShipment(order).catch(() => {});
-  return orderResponse(order);
+  return orderResponse(await Order.findById(order._id));
 };
 
 export const reorder = async (userId, id) => {

@@ -62,8 +62,14 @@ const dimension = (max) => z.coerce.number().positive().max(max);
 
 const shippingPatch = z
   .object({
+    chargeMode: z.enum(["weight", "flat"]).optional(),
     deliveryFee: money.optional(),
-    // 0 = every order ships free.
+    ratePerKgInState: money.optional(),
+    ratePerKgOutOfState: money.optional(),
+    // 0 = charge the exact weight, no rounding up.
+    weightSlabKg: z.coerce.number().nonnegative().max(100).optional(),
+    defaultProductWeightKg: z.coerce.number().nonnegative().max(1000).optional(),
+    // 0 = free delivery is off.
     freeShippingThreshold: money.optional(),
     shiprocketEnabled: z.boolean().optional(),
     shiprocketEmail: z
@@ -109,6 +115,7 @@ const taxPatch = z
       )
       .optional(),
     defaultGstRate: z.coerce.number().refine((v) => [0, 5, 12, 18, 28].includes(v), "GST rate must be 0, 5, 12, 18 or 28").optional(),
+    homeState: shortText(60).min(1, "Home state is required").optional(),
   })
   .strict();
 

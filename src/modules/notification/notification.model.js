@@ -47,6 +47,10 @@ export const NOTIFICATION_TYPES = [
   // --- added 2026-09-27: return desk outcomes ---
   "return_rejected",
   "refund_initiated",
+  // --- added 2026-09-28: return pickup tracking ---
+  "return_pickup_scheduled",
+  "return_picked",
+  "return_received",
 ];
 
 const notificationSchema = new Schema(

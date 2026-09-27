@@ -32,6 +32,21 @@ export const createProductSchema = z.object({
   salePrice: z.number().positive(),
   stock: z.number().int().min(0).default(0),
   lowStockThreshold: z.number().int().min(0).default(5),
+  // null clears the value (weight falls back to the store default, GST to the
+  // default rate on the invoice).
+  weightKg: z.number().min(0).max(1000).nullable().optional(),
+  gstRate: z
+    .number()
+    .refine((v) => [0, 5, 12, 18, 28].includes(v), "GST rate must be 0, 5, 12, 18 or 28")
+    .nullable()
+    .optional(),
+  hsnCode: z
+    .string()
+    .trim()
+    .regex(/^(\d{4}|\d{6}|\d{8})$/, "HSN code must be 4, 6 or 8 digits")
+    .nullable()
+    .optional()
+    .or(z.literal("").transform(() => null)),
   status: z.enum(["Active", "Draft", "Out of Stock"]).optional(),
   featured: z.boolean().default(false),
   bestSeller: z.boolean().default(false),

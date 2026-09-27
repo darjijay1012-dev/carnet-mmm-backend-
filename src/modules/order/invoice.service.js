@@ -7,6 +7,7 @@ import logger from "../../config/logger.js";
 import { uploadPrivateBuffer, presignGet, getPrivateObjectBuffer } from "../../services/s3.service.js";
 import Settings, { DEFAULT_SETTINGS } from "../admin/models/settings.model.js";
 import Product from "../product/product.model.js";
+import { isHomeState } from "../admin/settings/storeSettings.js";
 import Counter from "./counter.model.js";
 import User from "../user/user.model.js";
 import { sendMail } from "../../services/mail.service.js";
@@ -83,8 +84,6 @@ const TABLE_HEADER_H = 18;
 // Applied only when neither the order snapshot nor the product carries a value.
 const FALLBACK_HSN = "4820"; // registers/account books/paper stationery
 const FALLBACK_GST_RATE = 18;
-
-const HOME_STATE = "gujarat"; // place of business; intra-state supply splits CGST/SGST
 
 // ---------------------------------------------------------------------------
 // Money — integer paise everywhere
@@ -218,8 +217,8 @@ const resolveHsn = (item, product) => {
   return FALLBACK_HSN;
 };
 
-const isIntraState = (order) =>
-  String(order?.address?.state ?? "").trim().toLowerCase() === HOME_STATE;
+// Place of business is Settings → Tax → homeState; intra-state supply splits CGST/SGST.
+const isIntraState = (order, settings) => isHomeState(order?.address?.state, settings?.tax);
 
 /**
  * Apportion a discount across lines by value, using largest-remainder so the
@@ -255,12 +254,12 @@ const apportion = (totalPaise, weights) => {
  * `taxable = gross × 100 / (100 + rate)` — which is also standard Indian retail
  * MRP practice. Extracting per line keeps `taxable + tax === gross` exact.
  *
- * Intra-state (Gujarat) supply splits the rate into equal CGST and SGST halves;
+ * Intra-state (home state, default Gujarat) supply splits the rate into equal CGST and SGST halves;
  * inter-state applies the whole rate as IGST.
  */
 export const computeTax = (order, productMap = {}, settings = {}) => {
   const items = order.items ?? [];
-  const intra = isIntraState(order);
+  const intra = isIntraState(order, settings);
 
   const linePaise = items.map((it) => toPaise(it.lineTotal));
   const subtotalPaise = linePaise.reduce((a, b) => a + b, 0);

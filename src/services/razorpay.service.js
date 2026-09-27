@@ -90,6 +90,17 @@ export const createRefund = async ({ paymentId, amountInPaise, notes }) => {
     return await rzp.payments.refund(paymentId, { amount: amountInPaise, notes });
   } catch (err) {
     logger.error({ err, paymentId }, "Razorpay refund failed");
-    throw ApiError.badGateway("REFUND_FAILED", "Could not initiate refund");
+    const detail = err?.error?.description;
+    throw ApiError.badGateway("REFUND_FAILED", detail ? `Razorpay: ${detail}` : "Could not initiate refund");
   }
+};
+
+/**
+ * Current state of a refund on Razorpay (`pending` | `processed` | `failed`).
+ * The fallback for when the refund webhook is not configured or was missed.
+ */
+export const fetchRefund = async ({ paymentId, refundId }) => {
+  const rzp = getClient();
+  if (!rzp) return { id: refundId, status: "processed" };
+  return rzp.payments.fetchRefund(paymentId, refundId);
 };

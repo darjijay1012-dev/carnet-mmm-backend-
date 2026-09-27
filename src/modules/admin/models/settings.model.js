@@ -65,8 +65,21 @@ export const DEFAULT_SETTINGS = {
     razorpayEnabled: true,
   },
   shipping: {
-    // Matched to the values the cart hard-coded before these were editable.
+    // How the customer's delivery charge is priced (storeSettings.deliveryFor):
+    //   weight – chargeable kg × the per-kg rate for the delivery state's zone
+    //   flat   – `deliveryFee` on every order
+    chargeMode: "weight",
+    // Flat-mode fee.
     deliveryFee: 40,
+    // Weight-mode rates, ₹ per chargeable kg. "In state" is tax.homeState.
+    ratePerKgInState: 40,
+    ratePerKgOutOfState: 60,
+    // Cart weight is rounded UP to a multiple of this, the way couriers bill
+    // (0.5 → 1.2 kg is charged as 1.5 kg). 0 charges the exact weight.
+    weightSlabKg: 0.5,
+    // Used for a product whose weight has not been entered yet.
+    defaultProductWeightKg: 0.5,
+    // Orders at or above this subtotal ship free. 0 = free delivery is off.
     freeShippingThreshold: 500,
     // Master switch for the Shiprocket integration.
     shiprocketEnabled: true,
@@ -100,6 +113,10 @@ export const DEFAULT_SETTINGS = {
     gstEnabled: true,
     gstNumber: "",
     defaultGstRate: 18,
+    // State the store is registered in. A delivery address in this state is an
+    // intra-state supply (CGST + SGST, in-state delivery rate); any other state
+    // is inter-state (IGST, out-of-state delivery rate).
+    homeState: "Gujarat",
   },
   advanced: {
     auditLogEnabled: true,

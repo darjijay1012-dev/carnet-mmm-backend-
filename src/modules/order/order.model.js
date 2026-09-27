@@ -31,6 +31,8 @@ const orderItemSchema = new Schema(
     sku: { type: String, default: null },
     hsnCode: { type: String, default: null },
     gstRate: { type: Number, default: null },
+    // Weight of the whole line (unit weight × qty) used to price delivery.
+    weightKg: { type: Number, default: null },
   },
   { _id: true, versionKey: false },
 );
@@ -82,6 +84,11 @@ const refundSchema = new Schema(
     },
     expectedBy: { type: Date, default: null },
     providerRefundId: { type: String, default: null },
+    // Manual refunds: the UPI / bank transfer reference the admin entered.
+    reference: { type: String, default: null },
+    reason: { type: String, default: null },
+    processedAt: { type: Date, default: null },
+    failureReason: { type: String, default: null },
   },
   { timestamps: true, versionKey: false },
 );
@@ -103,10 +110,49 @@ const returnSchema = new Schema(
     reason: { type: String, required: true },
     notes: { type: String, default: null },
     photos: { type: [String], default: [] },
+    // requested → approved → picked → item_received → received → refunded
+    // (or rejected). `received` is "Refund Initiated" — the code predates the
+    // item_received step and is kept so stored returns stay valid.
     status: {
       type: String,
-      enum: ["requested", "approved", "picked", "received", "refunded", "rejected"],
+      enum: ["requested", "approved", "picked", "item_received", "received", "refunded", "rejected"],
       default: "requested",
+    },
+    // The reverse shipment collecting the items. Kept apart from the order's
+    // own `awb`/`courier` (the outbound delivery) so the customer only ever
+    // sees the tracking number of the parcel currently moving.
+    pickup: {
+      type: new Schema(
+        {
+          method: { type: String, enum: ["shiprocket", "manual"], default: "manual" },
+          shiprocketOrderId: { type: String, default: null },
+          shipmentId: { type: String, default: null },
+          awb: { type: String, default: null, index: true },
+          // Key in services/couriers.js — builds the customer's tracking link.
+          courier: { type: String, default: null },
+          // Carrier Shiprocket actually assigned (e.g. "Delhivery Reverse").
+          courierName: { type: String, default: null },
+          courierStatus: { type: String, default: null },
+          scheduledAt: { type: Date, default: null },
+          pickedAt: { type: Date, default: null },
+          deliveredAt: { type: Date, default: null },
+          lastSyncedAt: { type: Date, default: null },
+          error: { type: String, default: null },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    restocked: { type: Boolean, default: false },
+    // Audit trail shown in the admin panel and the app.
+    events: {
+      type: [
+        new Schema(
+          { code: String, label: String, note: { type: String, default: null }, at: { type: Date, default: Date.now } },
+          { _id: false },
+        ),
+      ],
+      default: [],
     },
   },
   { timestamps: true, versionKey: false },
@@ -158,6 +204,22 @@ const orderSchema = new Schema(
     items: { type: [orderItemSchema], required: true },
     subtotal: { type: Number, required: true },
     delivery: { type: Number, required: true, default: 0 },
+    // How `delivery` was priced (storeSettings.priceDelivery), kept so support
+    // and the invoice can explain the charge. Shiprocket gets `weightKg`.
+    deliveryBreakdown: {
+      type: new Schema(
+        {
+          mode: String,
+          zone: String,
+          weightKg: Number,
+          chargeableWeightKg: Number,
+          ratePerKg: Number,
+          freeDelivery: Boolean,
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
     discount: { type: Number, required: true, default: 0 },
     couponCode: { type: String, default: null },
     total: { type: Number, required: true },

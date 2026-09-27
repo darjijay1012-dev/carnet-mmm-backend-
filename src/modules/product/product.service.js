@@ -31,6 +31,8 @@ const toCard = (p) => ({
   badges: p.badges ?? [],
   isNew: p.isNew ?? false,
   isOutOfStock: (p.stock ?? 0) <= 0,
+  // Per unit; null = store default. The guest cart estimates delivery from it.
+  weightKg: p.weightKg ?? null,
   variants: (p.variants ?? []).map((v) => ({
     id: v._id,
     name: v.name,

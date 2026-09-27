@@ -42,8 +42,14 @@ router.get(
         codLimit: payments.codMaxOrder,
         // Settings → Shipping. The guest cart prices delivery from these so its
         // totals match what the server charges after sign-in.
+        // freeDeliveryAbove: 0 = free delivery is off.
         freeDeliveryAbove: shipping.freeShippingThreshold,
         deliveryFee: shipping.deliveryFee,
+        deliveryChargeMode: shipping.chargeMode,
+        ratePerKgInState: shipping.ratePerKgInState,
+        ratePerKgOutOfState: shipping.ratePerKgOutOfState,
+        weightSlabKg: shipping.weightSlabKg,
+        defaultProductWeightKg: shipping.defaultProductWeightKg,
       },
       payments,
       store: cfg.store,

@@ -13,6 +13,7 @@ import { dailySalesDigest as digestTemplate } from "../services/emailTemplates.j
 import { getStoreSettings } from "../modules/admin/settings/storeSettings.js";
 import { lowStockAlert } from "../services/emailTemplates.js";
 import { syncTracking } from "../modules/order/shipping.service.js";
+import { syncPendingRefunds, syncReturnTracking } from "../modules/order/returnFlow.service.js";
 
 const t = (op) => mongoose.trusted(op);
 const MS_MIN = 60 * 1000;
@@ -75,7 +76,8 @@ export const newOrderAlerts = {
 export const shiprocketTrackingSync = {
   key: "shiprocket-tracking-sync",
   title: "Shiprocket tracking sync",
-  description: "Moves orders to Shipped / Out for Delivery / Delivered from Shiprocket tracking and notifies the customer.",
+  description:
+    "Moves orders to Shipped / Out for Delivery / Delivered, and returns to Picked Up / Item Received, from Shiprocket tracking and notifies the customer.",
   schedule: "*/30 * * * *",
   category: "operations",
   defaultEnabled: true,
@@ -83,7 +85,27 @@ export const shiprocketTrackingSync = {
     const { shipping } = await getStoreSettings();
     if (!shipping.shiprocketEnabled || !shipping.autoSyncTracking) return { affected: 0, skipped: "disabled in settings" };
     const r = await syncTracking();
-    return { affected: r.updated, synced: r.synced, errors: r.errors.length };
+    const rr = await syncReturnTracking();
+    return {
+      affected: r.updated + rr.updated,
+      synced: r.synced,
+      returnsSynced: rr.synced,
+      errors: r.errors.length + rr.errors.length,
+    };
+  },
+};
+
+/** Settle Razorpay refunds whose webhook never arrived. */
+export const refundStatusSync = {
+  key: "refund-status-sync",
+  title: "Refund status sync",
+  description: "Checks pending Razorpay refunds and marks returns Refunded (or flags failures) when the webhook was missed.",
+  schedule: "*/20 * * * *",
+  category: "operations",
+  defaultEnabled: true,
+  async handler() {
+    const r = await syncPendingRefunds();
+    return { affected: r.settled, checked: r.checked, errors: r.errors.length };
   },
 };
 

@@ -46,6 +46,10 @@ const productSchema = new Schema(
     hsnCode: { type: String, default: null },
     gstRate: { type: Number, default: null },
 
+    // Shipping weight of one unit, in kg. Drives the weight-based delivery
+    // charge; null falls back to Settings → Shipping → defaultProductWeightKg.
+    weightKg: { type: Number, default: null, min: 0 },
+
     images: { type: [String], default: [] },
     thumbnail: { type: String, default: null },
 

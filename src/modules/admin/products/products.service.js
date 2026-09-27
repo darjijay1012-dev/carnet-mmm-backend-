@@ -20,6 +20,9 @@ const toAdminProduct = (p, categoryName, subcategoryName) => ({
   salePrice: p.salePrice,
   stock: p.stock ?? 0,
   lowStockThreshold: lowStockThresholdOf(p),
+  weightKg: p.weightKg ?? null,
+  gstRate: p.gstRate ?? null,
+  hsnCode: p.hsnCode ?? null,
   status: PRODUCT_STATUS.toDisplay(p),
   featured: Boolean(p.featured),
   bestSeller: Boolean(p.bestSeller || (p.badges ?? []).includes("Best Seller")),
@@ -121,6 +124,9 @@ const buildProductFromBody = async (body) => {
     salePrice: body.salePrice,
     stock: body.stock ?? 0,
     lowStockThreshold: body.lowStockThreshold ?? 5,
+    weightKg: body.weightKg ?? null,
+    gstRate: body.gstRate ?? null,
+    hsnCode: body.hsnCode || null,
     isActive: body.status ? body.status === "Active" : true,
     featured: body.featured ?? false,
     bestSeller: body.bestSeller ?? false,
@@ -166,6 +172,9 @@ export const update = async (id, body, req) => {
   if (body.salePrice !== undefined) patch.salePrice = body.salePrice;
   if (body.stock !== undefined) patch.stock = body.stock;
   if (body.lowStockThreshold !== undefined) patch.lowStockThreshold = body.lowStockThreshold;
+  if (body.weightKg !== undefined) patch.weightKg = body.weightKg;
+  if (body.gstRate !== undefined) patch.gstRate = body.gstRate;
+  if (body.hsnCode !== undefined) patch.hsnCode = body.hsnCode || null;
   if (body.status !== undefined) patch.isActive = body.status === "Active";
   if (body.featured !== undefined) patch.featured = body.featured;
   if (body.bestSeller !== undefined) patch.bestSeller = body.bestSeller;
