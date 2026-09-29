@@ -6,7 +6,8 @@ import {
   ensureInvoice,
   getInvoicePdf,
   signedInvoiceUrl,
-  NO_INVOICE_STATUSES,
+  invoiceBlockReason,
+  invoiceBlockMessage,
 } from "./invoice.service.js";
 
 /**
@@ -26,14 +27,12 @@ export const getInvoice = asyncHandler(async (req, res) => {
     throw ApiError.notFound("ORDER_NOT_FOUND", "Order not found");
   }
 
-  // No invoice exists before the order is confirmed. `returned` is deliberately
-  // absent from this list — a returned order was invoiced and keeps that
-  // invoice; reversing it is a credit note, not a deletion.
-  if (NO_INVOICE_STATUSES.includes(order.status)) {
-    throw ApiError.conflict(
-      "INVOICE_NOT_AVAILABLE",
-      "Invoice is issued once the order is confirmed",
-    );
+  // No invoice before the order is confirmed AND paid — including an invoice
+  // that was already issued, e.g. before this rule existed. `returned` orders
+  // keep theirs; reversing one is a credit note, not a deletion.
+  const blocked = invoiceBlockReason(order);
+  if (blocked) {
+    throw ApiError.conflict("INVOICE_NOT_AVAILABLE", invoiceBlockMessage(blocked, order), { details: { reason: blocked } });
   }
 
   if (req.query.download === "1" || req.path.endsWith(".pdf")) {

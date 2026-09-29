@@ -64,6 +64,7 @@ export const renderInvoiceHtml = ({ order, settings, f, meta, fmt, colours: C, l
 
   const sellerLines =
     Array.isArray(g.addressLines) && g.addressLines.length ? g.addressLines : [g.storeAddress].filter(Boolean);
+  const site = String(g.website ?? "").replace(/^https?:\/\//i, "").replace(/\/+$/, "");
   const contactLine = tax.gstNumber
     ? `GSTIN: ${tax.gstNumber} &nbsp;|&nbsp; Phone: ${esc(g.storePhone)}`
     : `Phone: ${esc(g.storePhone)}`;
@@ -254,7 +255,11 @@ export const renderInvoiceHtml = ({ order, settings, f, meta, fmt, colours: C, l
     </td></tr>
 
     <tr><td style="padding:22px 28px 28px;text-align:center;font:400 9.5px ${FONT};color:${C.muted}">
-      Carnet MMM &nbsp;·&nbsp; Your Stationery, Delivered Smart. &nbsp;·&nbsp; www.carnetmmm.com
+      Carnet MMM &nbsp;·&nbsp; Your Stationery, Delivered Smart.${
+        site
+          ? ` &nbsp;·&nbsp; <a href="${esc(g.website)}" style="color:${C.navy};text-decoration:none">${esc(site)}</a>`
+          : ""
+      }
     </td></tr>
   </table>`;
 

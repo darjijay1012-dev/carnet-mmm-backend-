@@ -706,18 +706,32 @@ const drawFooter = (doc, settings, startY) => {
   return Math.max(ty, sy + 16);
 };
 
-const stampPageFurniture = (doc) => {
+/** `https://carnet-mmm-marketing.vercel.app/` → `carnet-mmm-marketing.vercel.app`. */
+export const displayUrl = (url) => String(url ?? "").replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+
+/** Bottom strapline, on every page. The site URL is a live link in the PDF. */
+export const straplineFor = (settings) => {
+  const g = settings?.general ?? {};
+  const site = displayUrl(g.website);
+  // Brand is fixed, like the header wordmark — storeName is admin-editable free text.
+  const parts = ["Carnet MMM", "Your Stationery, Delivered Smart."];
+  if (site) parts.push(site);
+  return { text: parts.join("  ·  "), url: g.website || null };
+};
+
+const stampPageFurniture = (doc, settings) => {
   const range = doc.bufferedPageRange();
   const total = range.count;
+  const strap = straplineFor(settings);
   for (let i = 0; i < total; i += 1) {
     doc.switchToPage(range.start + i);
     doc.font(P).fontSize(6.5).fillColor(C.muted);
-    doc.text(
-      "Carnet MMM  ·  Your Stationery, Delivered Smart.  ·  www.carnetmmm.com",
-      X0,
-      PAGE_BOTTOM - 8,
-      { width: CONTENT_W, align: "center", lineBreak: false },
-    );
+    doc.text(strap.text, X0, PAGE_BOTTOM - 8, {
+      width: CONTENT_W,
+      align: "center",
+      lineBreak: false,
+      ...(strap.url ? { link: strap.url } : {}),
+    });
     if (total > 1) {
       doc.text(`Page ${i + 1} of ${total}`, X0, PAGE_BOTTOM - 18, {
         width: CONTENT_W,
@@ -806,7 +820,7 @@ export const generateInvoicePdf = async (order, settings = {}, productMap = {}) 
   y = drawSummary(doc, order, f, settings, y);
   drawFooter(doc, settings, y);
 
-  stampPageFurniture(doc);
+  stampPageFurniture(doc, settings);
   doc.end();
   return done;
 };
@@ -817,6 +831,52 @@ export const generateInvoicePdf = async (order, settings = {}, productMap = {}) 
 
 /** Statuses with no invoice yet. `returned` keeps its invoice and is excluded. */
 export const NO_INVOICE_STATUSES = ["pending_payment", "placed", "cancelled"];
+
+/**
+ * Payment states that can carry an invoice. `refunded` is a paid order that was
+ * later returned — it keeps the invoice it was issued; reversing it is a credit
+ * note, not a withdrawal.
+ */
+export const INVOICE_PAYMENT_STATUSES = ["paid", "refunded"];
+
+/**
+ * Why an order cannot have an invoice yet, or `null` when it can.
+ *
+ * Two gates, both required: the order is confirmed, and it is paid. Order status
+ * alone is not enough — an admin can move an unpaid online order forward, and a
+ * COD order is confirmed long before the cash is collected. An issued invoice is
+ * immutable and prints the payment state, so issuing it early freezes
+ * "Status: Pending · Balance Due" onto the legal document and hands an unpaid
+ * customer something that reads like a receipt. Online orders become paid when
+ * Razorpay confirms; COD orders when the collected cash is reconciled
+ * (admin/cod).
+ *
+ * @returns {null | "CANCELLED" | "NOT_CONFIRMED" | "PAYMENT_PENDING"}
+ */
+export const invoiceBlockReason = (order) => {
+  if (order?.status === "cancelled") return "CANCELLED";
+  if (NO_INVOICE_STATUSES.includes(order?.status)) return "NOT_CONFIRMED";
+  if (!INVOICE_PAYMENT_STATUSES.includes(order?.payment?.status)) return "PAYMENT_PENDING";
+  return null;
+};
+
+export const isInvoiceAvailable = (order) => invoiceBlockReason(order) === null;
+
+/** Customer-facing sentence for a block reason. */
+export const invoiceBlockMessage = (reason, order) => {
+  switch (reason) {
+    case "CANCELLED":
+      return "Cancelled orders have no invoice";
+    case "NOT_CONFIRMED":
+      return "The invoice is issued once the order is confirmed";
+    case "PAYMENT_PENDING":
+      return order?.payment?.method === "cod"
+        ? "The invoice is issued once the cash-on-delivery payment is collected"
+        : "The invoice is issued once the online payment is received";
+    default:
+      return null;
+  }
+};
 
 /** R2 object key. The `invoices/` prefix is private — never public-read. */
 export const invoiceKeyFor = (fyYear, orderId) => `invoices/${fyYear}/${orderId}.pdf`;
@@ -869,6 +929,16 @@ const loadProductMap = async (order) => {
  * @returns {Promise<{ number: string, key: string, warnings: string[], buffer?: Buffer }>}
  */
 export const ensureInvoice = async (order) => {
+  // Every caller checks first; this is the backstop so no path can issue (or
+  // serve) an invoice for an unconfirmed or unpaid order.
+  const blocked = invoiceBlockReason(order);
+  if (blocked) {
+    const err = new Error(invoiceBlockMessage(blocked, order));
+    err.code = "INVOICE_NOT_AVAILABLE";
+    err.reason = blocked;
+    throw err;
+  }
+
   const settings = await loadSettings();
   const warnings = [];
   if (!settings?.tax?.gstNumber) warnings.push("SELLER_GSTIN_MISSING");

@@ -29,9 +29,11 @@ const appConfigSchema = new Schema(
       directionsUrl: { type: String, default: "https://maps.google.com/?q=22.7757,73.6196" },
     },
     policies: {
-      tos: { type: String, default: "https://carnet.app/tos" },
-      privacy: { type: String, default: "https://carnet.app/privacy" },
-      refund: { type: String, default: "https://carnet.app/refund" },
+      // Pages on the marketing site (carnet_mmm_site). Google Play reviews the
+      // in-app privacy link, so these must resolve.
+      tos: { type: String, default: "https://carnet-mmm-marketing.vercel.app/terms" },
+      privacy: { type: String, default: "https://carnet-mmm-marketing.vercel.app/privacy" },
+      refund: { type: String, default: "https://carnet-mmm-marketing.vercel.app/refund" },
     },
   },
   { timestamps: true, versionKey: false },

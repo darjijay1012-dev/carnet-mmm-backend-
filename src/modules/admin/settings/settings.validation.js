@@ -29,6 +29,11 @@ const generalPatch = z
       .optional(),
     storePhone: shortText(30).optional(),
     storeAddress: shortText(200).optional(),
+    website: z
+      .string()
+      .trim()
+      .refine((v) => v === "" || /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v), "Enter a full URL, e.g. https://example.com")
+      .optional(),
     // One element per printed invoice line.
     addressLines: z.array(shortText(120)).max(4).optional(),
     authorisedSignatory: shortText(80).optional(),

@@ -30,14 +30,19 @@ export const DEFAULT_SETTINGS = {
     // Seller address for the invoice header, one array element per rendered line.
     // Kept separate from `storeAddress` (single-line, used elsewhere) so the
     // invoice can show the full registered address without a code deploy.
+    // Principal place of business exactly as on the GST registration certificate
+    // (Form GST REG-06, GSTIN below). A tax invoice must carry this address.
     addressLines: [
-      "Pinjarwad, M.G. Road, Limdi Falia, Nichawas Bazar",
-      "Godhra – 389001, Panchmahal, Gujarat, India",
+      "Near Old Post Office, 4/1167 Sawliwad",
+      "Godhra – 389001, Panchmahals, Gujarat, India",
     ],
     authorisedSignatory: "Murtuza Valikarimwala",
     storeEmail: "support@carnetstore.in",
     storePhone: "+91 98765 00000",
     storeAddress: "Godhra, Gujarat",
+    // Public website: printed at the foot of every invoice page, and where the
+    // policy pages live. Update when a custom domain replaces the Vercel URL.
+    website: "https://carnet-mmm-marketing.vercel.app",
     maintenanceMode: false,
     maintenanceMessage: "We're making a few improvements. Please check back shortly.",
   },
@@ -111,7 +116,8 @@ export const DEFAULT_SETTINGS = {
   },
   tax: {
     gstEnabled: true,
-    gstNumber: "",
+    // Huseni Stationery & Paper Mart, registered 09/04/2019 (Form GST REG-06).
+    gstNumber: "24AAHFH8907Q1ZR",
     defaultGstRate: 18,
     // State the store is registered in. A delivery address in this state is an
     // intra-state supply (CGST + SGST, in-state delivery rate); any other state

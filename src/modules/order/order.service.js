@@ -15,7 +15,7 @@ import { deliveryFor, getStoreSettings, lineWeightKg } from "../admin/settings/s
 import { sendOrderConfirmationEmail } from "./orderEmail.js";
 import Order, { Refund, Return } from "./order.model.js";
 import { isReturnActive, returnLabel, returnSummary } from "./returns.controller.js";
-import { NO_INVOICE_STATUSES } from "./invoice.service.js";
+import { invoiceBlockReason } from "./invoice.service.js";
 import { courierLabel, trackingUrl } from "../../services/couriers.js";
 import { autoShip, cancelShipment } from "./shipping.service.js";
 import { issueRefund, refundedSoFar, settleRefund } from "./returnFlow.service.js";
@@ -146,7 +146,8 @@ const orderResponse = (o, ret = null, refund = null) => ({
   deliveryAgent: o.deliveryAgent,
   ...customerTracking(o, ret),
   invoiceUrl: o.invoiceUrl,
-  invoiceAvailable: !NO_INVOICE_STATUSES.includes(o.status),
+  invoiceAvailable: invoiceBlockReason(o) === null,
+  invoiceUnavailableReason: invoiceBlockReason(o),
   invoiceNumber: o.invoice?.number ?? null,
   returnRequest: returnSummary(ret, refund),
   placedAt: o.placedAt,

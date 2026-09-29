@@ -21,14 +21,15 @@ const settings = {
     storeName: "Carnet MMM",
     legalName: "Huseni Stationery & Paper Mart",
     addressLines: [
-      "Pinjarwad, M.G. Road, Limdi Falia, Nichawas Bazar",
-      "Godhra – 389001, Panchmahal, Gujarat, India",
+      "Near Old Post Office, 4/1167 Sawliwad",
+      "Godhra – 389001, Panchmahals, Gujarat, India",
     ],
     authorisedSignatory: "Murtuza Valikarimwala",
     storeEmail: "support@carnetstore.in",
     storePhone: "+91 98765 00000",
+    website: "https://carnet-mmm-marketing.vercel.app",
   },
-  tax: { gstEnabled: true, gstNumber: "24ABCDE1234F1Z5", defaultGstRate: 18 },
+  tax: { gstEnabled: true, gstNumber: "24AAHFH8907Q1ZR", defaultGstRate: 18 },
 };
 
 /** Gujarat + coupon + COD → CGST/SGST split, discount row shown. */
@@ -56,7 +57,7 @@ const gujaratOrder = {
     country: "IN",
     gstin: null,
   },
-  payment: { method: "cod", status: "pending", razorpayPaymentId: null, paidAt: null },
+  payment: { method: "cod", status: "paid", razorpayPaymentId: null, paidAt: new Date("2026-09-20T10:00:00Z") },
   invoice: { number: "CM/2026-27/000123", issuedAt: new Date("2026-07-19T09:00:00Z") },
   items: [
     {

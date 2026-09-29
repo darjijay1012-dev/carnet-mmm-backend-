@@ -10,7 +10,8 @@ import {
   getInvoicePdf,
   buildInvoiceHtml,
   emailInvoice,
-  NO_INVOICE_STATUSES,
+  invoiceBlockReason,
+  invoiceBlockMessage,
 } from "../../order/invoice.service.js";
 import { notifyOrderStatus } from "../../order/orderNotify.js";
 import { writeAudit } from "../models/auditLog.model.js";
@@ -127,7 +128,8 @@ const toOrder = (o) => ({
         error: o.shipment.error ?? null,
       }
     : null,
-  invoiceAvailable: !NO_INVOICE_STATUSES.includes(o.status),
+  invoiceAvailable: invoiceBlockReason(o) === null,
+  invoiceUnavailableReason: invoiceBlockReason(o),
   invoiceNumber: o.invoice?.number ?? null,
   paymentStatus: o.payment?.status ?? null,
   returnRequest: null,
@@ -203,7 +205,9 @@ const findOrderByAnyId = async (id) =>
  * falls through to lazy generation on first download.
  */
 const issueInvoiceOnConfirm = async (doc) => {
-  if (doc.status !== "confirmed" || doc.invoice?.generated) return;
+  // Unpaid orders wait: the invoice is issued lazily on first download once
+  // payment is in (see invoiceBlockReason).
+  if (doc.status !== "confirmed" || doc.invoice?.generated || invoiceBlockReason(doc)) return;
   try {
     await ensureInvoice(doc);
   } catch (err) {
@@ -409,13 +413,16 @@ export const exportCsv = async (q) => {
 const loadInvoiceableOrder = async (id) => {
   const doc = await findOrderByAnyId(id);
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
-  if (NO_INVOICE_STATUSES.includes(doc.status)) {
-    throw ApiError.conflict(
-      "INVOICE_NOT_AVAILABLE",
-      doc.status === "cancelled"
-        ? "Cancelled orders have no invoice"
-        : "The invoice is issued once the order is confirmed. Confirm the order first.",
-    );
+  const blocked = invoiceBlockReason(doc);
+  if (blocked) {
+    const hint = {
+      NOT_CONFIRMED: " Confirm the order first.",
+      PAYMENT_PENDING:
+        doc.payment?.method === "cod"
+          ? " Reconcile the collected cash under COD first."
+          : " This order has not been paid.",
+    }[blocked] ?? "";
+    throw ApiError.conflict("INVOICE_NOT_AVAILABLE", `${invoiceBlockMessage(blocked, doc)}.${hint}`, { details: { reason: blocked } });
   }
   return doc;
 };
