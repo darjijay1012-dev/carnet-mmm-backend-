@@ -50,34 +50,113 @@ export const evaluateCoupon = async ({ code, userId, subtotal, productIds = [], 
   return { coupon, discount, eligible: true };
 };
 
+const TYPE_LABEL = { percent: "percentage", flat: "flat", freeship: "freeship" };
+const STATUS_ORDER = { available: 0, locked: 1, used: 2 };
+const inr = (n) => `₹${Math.ceil(n).toLocaleString("en-IN")}`;
+
+/**
+ * Coupons for the customer's coupon screen, each with a `status`:
+ *
+ *   available – applies to the current cart right now
+ *   locked    – live, but the cart doesn't qualify yet; `reason` says why
+ *               ("Add ₹120 more…") so the customer can act on it
+ *   used      – this customer has spent their allowance; shown greyed out in
+ *               a separate section instead of an Apply button that can only
+ *               fail with "already used"
+ *
+ * Never returned: expired, not-yet-started, paused, or globally exhausted
+ * coupons — nobody can use those, so listing them only invites a failed tap.
+ */
 export const listAvailable = async ({ userId, subtotal = 0, productIds = [], categoryIds = [] }) => {
-  const coupons = await Coupon.find({ isActive: true, expiresAt: mongoose.trusted({ $gt: new Date() }) })
+  const now = new Date();
+  const coupons = await Coupon.find({
+    isActive: true,
+    expiresAt: mongoose.trusted({ $gt: now }),
+    startsAt: mongoose.trusted({ $lte: now }),
+  })
     .sort({ expiresAt: 1 })
     .lean();
 
-  const used = await CouponUsage.find({ userId })
-    .select("couponId")
-    .lean()
-    .then((rs) => new Set(rs.map((r) => r.couponId)));
+  // How many times this customer has redeemed each coupon, and when last.
+  const usage = new Map();
+  if (userId) {
+    const rows = await CouponUsage.aggregate([
+      { $match: { userId } },
+      { $group: { _id: "$couponId", count: { $sum: 1 }, lastUsedAt: { $max: "$createdAt" } } },
+    ]);
+    for (const r of rows) usage.set(r._id, r);
+  }
 
   return coupons
+    .filter((c) => c.usageLimit == null || (c.usedCount ?? 0) < c.usageLimit)
     .map((c) => {
-      const eligible =
-        subtotal >= c.minOrder &&
-        (!c.eligibleCategoryIds.length || categoryIds.some((id) => c.eligibleCategoryIds.includes(id))) &&
-        (!c.eligibleProductIds.length || productIds.some((id) => c.eligibleProductIds.includes(id))) &&
-        !used.has(c._id);
+      const mine = usage.get(c._id);
+      const usedUp = c.perUserLimit != null && (mine?.count ?? 0) >= c.perUserLimit;
+      const categoryOk =
+        !c.eligibleCategoryIds?.length || categoryIds.some((id) => c.eligibleCategoryIds.includes(id));
+      const productOk =
+        !c.eligibleProductIds?.length || productIds.some((id) => c.eligibleProductIds.includes(id));
+      const shortBy = Math.max(0, (c.minOrder ?? 0) - subtotal);
+
+      let status = "available";
+      let reason = null;
+      if (usedUp) {
+        status = "used";
+        reason = "You've already used this coupon";
+      } else if (!categoryOk || !productOk) {
+        status = "locked";
+        reason = "Doesn't apply to the items in your cart";
+      } else if (shortBy > 0) {
+        status = "locked";
+        reason = `Add ${inr(shortBy)} more to use this coupon`;
+      }
+
       return {
+        id: c._id,
         code: c.code,
         title: c.title,
         description: c.description,
+        type: TYPE_LABEL[c.type] ?? c.type,
+        value: c.value,
+        // Both spellings: older app builds read `minOrder`, current ones
+        // read `minOrderValue`.
         minOrder: c.minOrder,
+        minOrderValue: c.minOrder,
         maxDiscount: c.maxDiscount,
+        startsAt: c.startsAt,
         expiresAt: c.expiresAt,
-        eligible,
+        status,
+        reason,
+        eligible: status === "available",
+        usedAt: usedUp ? mine.lastUsedAt : null,
         applied: false,
       };
-    });
+    })
+    .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
+};
+
+/**
+ * Give a coupon back when the order that spent it is cancelled before it was
+ * fulfilled (payment abandoned, customer or store cancel). Without this a
+ * customer whose payment failed could never use a one-per-customer coupon
+ * again. Idempotent: the usage rows are deleted, so a second call finds none.
+ */
+export const releaseCouponUsage = async (orderId, { session = null } = {}) => {
+  if (!orderId) return 0;
+  const rows = await CouponUsage.find({ orderId }).session(session).lean();
+  if (!rows.length) return 0;
+  await CouponUsage.deleteMany({ orderId }, { session });
+  const perCoupon = new Map();
+  for (const r of rows) perCoupon.set(r.couponId, (perCoupon.get(r.couponId) ?? 0) + 1);
+  for (const [couponId, n] of perCoupon) {
+    // Guarded so a double release can never push the counter below zero.
+    await Coupon.updateOne(
+      { _id: couponId, usedCount: mongoose.trusted({ $gte: n }) },
+      { $inc: { usedCount: -n } },
+      { session },
+    );
+  }
+  return rows.length;
 };
 
 export const validateCode = async ({ code, userId, subtotal, productIds, categoryIds }) => {

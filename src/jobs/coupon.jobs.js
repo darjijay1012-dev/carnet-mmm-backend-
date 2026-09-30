@@ -108,23 +108,48 @@ export const couponExpiryReminder = {
   },
 };
 
+/** Days an expired coupon stays visible in the admin "Expired" tab before deletion. */
+export const EXPIRED_COUPON_GRACE_DAYS = 7;
+
 /**
- * Housekeeping: flip expired coupons inactive so they stop appearing in the
- * app's offers list and in admin pickers.
+ * Housekeeping for expired coupons, in two steps:
+ *   1. flip them inactive the moment they expire (customers stop seeing them
+ *      immediately anyway — the app's list filters on expiry at read time);
+ *   2. delete them once they have been expired for `graceDays`, so the admin
+ *      list doesn't fill up with dead codes. The grace period leaves time to
+ *      extend a coupon that expired by mistake.
+ *
+ * Deleting is safe: orders keep their own `couponCode` and `discount`, so no
+ * order, invoice or report reads the coupon document. Usage rows are removed
+ * with it — they only exist to enforce per-customer limits on a live coupon.
  */
 export const deactivateExpiredCoupons = {
   key: "deactivate-expired-coupons",
-  title: "Deactivate expired coupons",
-  description: "Marks coupons inactive once their expiry date has passed.",
+  title: "Expire & clean up coupons",
+  description: `Marks coupons inactive when they expire and deletes them ${EXPIRED_COUPON_GRACE_DAYS} days later.`,
   schedule: "0 1 * * *",
   category: "maintenance",
   defaultEnabled: true,
-  async handler() {
-    const res = await Coupon.updateMany(
-      { isActive: true, expiresAt: t({ $lt: new Date() }) },
+  async handler({ params = {} } = {}) {
+    const now = new Date();
+    const graceDays = Number(params.graceDays ?? EXPIRED_COUPON_GRACE_DAYS);
+    const deactivated = await Coupon.updateMany(
+      { isActive: true, expiresAt: t({ $lt: now }) },
       { $set: { isActive: false } },
     );
-    return { affected: res.modifiedCount ?? 0 };
+
+    const purgeBefore = new Date(now.getTime() - graceDays * MS_DAY);
+    const doomed = await Coupon.find({ expiresAt: t({ $lt: purgeBefore }) })
+      .select("_id")
+      .lean();
+    let deleted = 0;
+    if (doomed.length) {
+      const ids = doomed.map((c) => c._id);
+      await CouponUsage.deleteMany({ couponId: t({ $in: ids }) });
+      const res = await Coupon.deleteMany({ _id: t({ $in: ids }) });
+      deleted = res.deletedCount ?? 0;
+    }
+    return { affected: (deactivated.modifiedCount ?? 0) + deleted, detail: { deactivated: deactivated.modifiedCount ?? 0, deleted } };
   },
 };
 

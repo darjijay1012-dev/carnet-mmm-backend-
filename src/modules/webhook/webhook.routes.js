@@ -8,10 +8,9 @@ import env from "../../config/env.js";
 import Order from "../order/order.model.js";
 import { Refund, Return } from "../order/order.model.js";
 import { applyReturnCourierStatus, failRefund, settleRefund } from "../order/returnFlow.service.js";
-import { enqueue } from "../notification/notification.service.js";
-import { sendOrderConfirmationEmail } from "../order/orderEmail.js";
 import { verifyWebhookSignature } from "../../services/razorpay.service.js";
-import { applyCourierStatus, autoShip, setShipmentFields } from "../order/shipping.service.js";
+import { applyCourierStatus, setShipmentFields } from "../order/shipping.service.js";
+import { markOrderPaid } from "../payment/payment.service.js";
 
 const router = Router();
 
@@ -43,26 +42,14 @@ router.post(
       switch (evt.event) {
         case "payment.captured": {
           const pmt = evt.payload?.payment?.entity;
-          if (pmt) {
-            const order = await Order.findOne({ "payment.razorpayOrderId": pmt.order_id });
-            if (order && order.payment.status !== "paid") {
-              order.payment.status = "paid";
-              order.payment.razorpayPaymentId = pmt.id;
-              order.payment.paidAt = new Date(pmt.created_at * 1000);
-              if (order.status === "pending_payment") order.status = "placed";
-              await order.save();
-              sendOrderConfirmationEmail(order).catch(() => {});
-              autoShip(order, "placed").catch(() => {});
-              await enqueue({
-                userId: order.userId,
-                type: "order_confirmed",
-                title: `Order ${order.orderNumber} confirmed`,
-                body: "We've received your payment. Your order is being prepared.",
-                deepLink: `/order/${order._id}`,
-                iconKey: "check",
-                tintKey: "success",
-              });
-            }
+          if (pmt?.order_id) {
+            // Shared with the app's /payments/verify call; whichever lands
+            // first marks the order paid and sends the confirmation, once.
+            await markOrderPaid({
+              razorpayOrderId: pmt.order_id,
+              razorpayPaymentId: pmt.id,
+              paidAt: pmt.created_at ? new Date(pmt.created_at * 1000) : new Date(),
+            });
           }
           break;
         }

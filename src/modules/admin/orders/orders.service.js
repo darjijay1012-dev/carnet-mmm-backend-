@@ -28,6 +28,7 @@ import { schedulePickup } from "../../../services/shiprocket.service.js";
 import { refundCancelledOrder } from "../../order/order.service.js";
 import { settleRefund } from "../../order/returnFlow.service.js";
 import { OPEN_RETURN_STATUSES, returnLabel, returnPickupView } from "../../order/returns.controller.js";
+import { releaseCouponUsage } from "../../coupon/coupon.service.js";
 
 /**
  * While a customer's return is open the order's status belongs to the return
@@ -68,6 +69,8 @@ const cancelEffects = async (doc, reason) => {
     // eslint-disable-next-line no-await-in-loop
     await update;
   }
+  // A cancelled order never completed, so its coupon goes back to the customer.
+  await releaseCouponUsage(doc._id).catch(() => {});
   return refund;
 };
 

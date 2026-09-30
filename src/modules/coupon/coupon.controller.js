@@ -1,7 +1,7 @@
 import asyncHandler from "../../utils/asyncHandler.js";
 import { ok } from "../../utils/ApiResponse.js";
 import * as couponSvc from "./coupon.service.js";
-import { hydrateCart, getOrCreateCart } from "../cart/cart.service.js";
+import { couponContext, hydrateCart, getOrCreateCart } from "../cart/cart.service.js";
 
 const cartContext = async (userId) => {
   const cart = await getOrCreateCart(userId);
@@ -9,9 +9,10 @@ const cartContext = async (userId) => {
   return {
     userId,
     subtotal: hydrated.summary.subtotal,
-    productIds: hydrated.items.map((l) => l.productId),
-    categoryIds: [],
-    appliedCode: cart.appliedCouponCode,
+    // Category ids were hard-coded to [] here, so a category-restricted coupon
+    // could never be listed as usable or applied.
+    ...couponContext(hydrated.items),
+    appliedCode: hydrated.summary.appliedCouponCode,
   };
 };
 

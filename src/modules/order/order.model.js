@@ -297,8 +297,20 @@ const orderSchema = new Schema(
 
 orderSchema.index({ userId: 1, placedAt: -1 });
 orderSchema.index({ status: 1, placedAt: -1 });
-// Sparse: only issued invoices carry a number, and no two may share one.
-orderSchema.index({ "invoice.number": 1 }, { unique: true, sparse: true });
+// Only issued invoices carry a number, and no two may share one. Partial, not
+// sparse: every order is created with `invoice.number: null`, and a sparse
+// index still indexes an explicit null — so the second un-invoiced order threw
+// "invoice.number already exists" and blocked checkout. The filter indexes
+// real numbers only. The legacy sparse index is dropped at boot by
+// config/indexMigrations.js.
+orderSchema.index(
+  { "invoice.number": 1 },
+  {
+    name: "invoice_number_unique",
+    unique: true,
+    partialFilterExpression: { "invoice.number": { $type: "string" } },
+  },
+);
 
 export const Refund = mongoose.models.Refund || mongoose.model("Refund", refundSchema);
 export const Return = mongoose.models.Return || mongoose.model("Return", returnSchema);

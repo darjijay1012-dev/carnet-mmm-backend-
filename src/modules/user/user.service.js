@@ -80,8 +80,12 @@ export const uploadAvatar = async (userId, file) => {
 };
 
 export const registerPushToken = async (userId, { platform, token, appVersion }) => {
-  await User.updateOne(
-    { _id: userId },
+  // A device token identifies one phone, and a phone has one signed-in
+  // account. Detach it from EVERY user first — not just this one — or the
+  // previous account on a shared phone keeps receiving its order pushes after
+  // someone else signs in.
+  await User.updateMany(
+    { "pushTokens.token": token },
     {
       $pull: { pushTokens: { token } },
     },

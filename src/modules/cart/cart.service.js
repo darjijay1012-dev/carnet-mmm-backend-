@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import ApiError from "../../utils/ApiError.js";
+import logger from "../../config/logger.js";
 import Product from "../product/product.model.js";
 import { evaluateCoupon } from "../coupon/coupon.service.js";
 import Cart from "./cart.model.js";
@@ -42,8 +43,40 @@ const buildLine = (product, item, shipping) => {
     qty: item.qty,
     lineTotal: unitPrice * item.qty,
     weightKg: lineWeightKg(product, item.qty, shipping),
+    categoryId: product.categoryId ?? null,
     stock,
   };
+};
+
+/** Product and category ids a coupon's eligibility rules are checked against. */
+export const couponContext = (lines) => ({
+  productIds: lines.map((l) => l.productId),
+  categoryIds: [...new Set(lines.map((l) => l.categoryId).filter(Boolean))],
+});
+
+/**
+ * Evaluate the coupon saved on a cart. Returns `{ discount, code }` when it
+ * still applies, or `{ discount: 0, code: null, notice }` when it no longer
+ * does — `notice` carries the reason so the app can tell the customer their
+ * coupon was removed instead of silently changing the total.
+ *
+ * Only a business rejection (an ApiError: below minimum, expired, used up…)
+ * removes the coupon. A transient failure such as a dropped DB connection
+ * keeps it, so a blip can't strip a valid discount.
+ */
+export const resolveCartCoupon = async ({ code, userId, subtotal, lines }) => {
+  if (!code) return { discount: 0, code: null, notice: null };
+  try {
+    const result = await evaluateCoupon({ code, userId, subtotal, ...couponContext(lines) });
+    return { discount: result.discount, code, notice: null };
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err;
+    return {
+      discount: 0,
+      code: null,
+      notice: { code, reason: err.code, message: err.message },
+    };
+  }
 };
 
 const buildSummary = async (lines, appliedCouponCode, userId, state) => {
@@ -52,28 +85,21 @@ const buildSummary = async (lines, appliedCouponCode, userId, state) => {
   const shipping = await deliveryFor({ subtotal, weightKg, state });
   const { delivery } = shipping;
 
-  let discount = 0;
-  let coupon = null;
-  if (appliedCouponCode) {
-    try {
-      const result = await evaluateCoupon({
-        code: appliedCouponCode,
-        userId,
-        subtotal,
-        productIds: lines.map((l) => l.productId),
-      });
-      discount = result.discount;
-      coupon = appliedCouponCode;
-    } catch {
-      // silently drop now-invalid coupon
-    }
-  }
+  const { discount, code: coupon, notice } = await resolveCartCoupon({
+    code: appliedCouponCode,
+    userId,
+    subtotal,
+    lines,
+  });
 
   return {
     subtotal,
     delivery,
     discount,
     appliedCouponCode: coupon,
+    // Set only on the response in which a saved coupon stopped qualifying
+    // (e.g. the customer lowered a quantity below the coupon's minimum).
+    couponNotice: notice,
     total: Math.max(0, subtotal + delivery - discount),
     deliveryBreakdown: shipping,
     currency: "INR",
@@ -104,6 +130,18 @@ const hydrate = async (cart, { state } = {}) => {
     cart.userId,
     state === undefined ? (defaultAddress?.state ?? null) : state,
   );
+
+  // The saved coupon no longer applies: remove it for real. Leaving it on the
+  // cart (the old behaviour) hid it from the cart screen while checkout still
+  // re-validated it, so the customer saw "Minimum order ₹499 required" on the
+  // address step for a coupon the cart no longer showed as applied.
+  if (summary.couponNotice && cart.appliedCouponCode) {
+    const dropped = cart.appliedCouponCode;
+    cart.appliedCouponCode = null;
+    await Cart.updateOne({ _id: cart._id, appliedCouponCode: dropped }, { $set: { appliedCouponCode: null } }).catch(
+      (err) => logger.warn({ err, cartId: cart._id }, "Could not clear an invalid cart coupon"),
+    );
+  }
   return { cartId: cart._id, items: lines, summary };
 };
 
@@ -174,7 +212,7 @@ export const applyCoupon = async (userId, code) => {
     code,
     userId,
     subtotal: hydrated.summary.subtotal,
-    productIds: hydrated.items.map((l) => l.productId),
+    ...couponContext(hydrated.items),
   });
   cart.appliedCouponCode = code.toUpperCase();
   await cart.save();

@@ -25,14 +25,22 @@ const pushTokenSchema = new Schema(
 const userSchema = new Schema(
   {
     _id: { type: String, default: newUserId },
-    // Email is the identity and the only authentication factor — a user proves
-    // who they are with a code sent here and nothing else.
+    // Email is the identity. A user proves who they are either with a code sent
+    // here or with the password they set (which itself was only accepted after
+    // the address was verified by a code).
     email: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
     emailVerified: { type: Boolean, default: false },
+    // argon2id hash. `select: false` keeps it out of every query that does not
+    // ask for it with `+passwordHash`, so no list/export/admin mapper can leak
+    // it by accident. Null for accounts created before passwords existed —
+    // those still sign in by email code, or set one via "Forgot password".
+    passwordHash: { type: String, default: null, select: false },
+    // Non-secret twin of passwordHash, so profiles can say whether a password
+    // exists without ever loading the hash.
+    passwordSetAt: { type: Date, default: null },
     // Collected at signup and printed on every order, but NOT an auth factor.
-    // Sparse-unique keeps a number from being claimed twice while still allowing
-    // the field to be absent.
-    phone: { type: String, default: null, unique: true, sparse: true, trim: true },
+    // Unique only among real numbers — see the partial index below.
+    phone: { type: String, default: null, trim: true },
     // Retained for API shape stability; nothing verifies a phone any more.
     phoneVerified: { type: Boolean, default: false },
     name: { type: String, default: null, trim: true },
@@ -58,6 +66,15 @@ const userSchema = new Schema(
   },
 );
 
+// One account per mobile number, counting real numbers only. Partial rather
+// than sparse because `phone` defaults to null and a sparse index still indexes
+// an explicit null — the second phoneless account would collide. The legacy
+// `phone_1` index is dropped at boot by config/indexMigrations.js.
+userSchema.index(
+  { phone: 1 },
+  { name: "phone_unique", unique: true, partialFilterExpression: { phone: { $type: "string" } } },
+);
+
 // expose `id` instead of `_id` to clients
 userSchema.virtual("id").get(function () {
   return this._id;
@@ -70,6 +87,7 @@ userSchema.set("toJSON", {
     ret.id = ret._id;
     delete ret._id;
     delete ret.pushTokens;
+    delete ret.passwordHash;
     return ret;
   },
 });
@@ -89,6 +107,7 @@ userSchema.methods.toPublicProfile = function () {
     state: this.state,
     avatarUrl: this.avatarUrl,
     isProfileComplete: this.isProfileComplete,
+    hasPassword: Boolean(this.passwordSetAt),
     createdAt: this.createdAt,
   };
 };

@@ -23,13 +23,32 @@ export const verifyEmailOtp = asyncHandler(async (req, res) => {
   return ok(res, data);
 });
 
+export const login = asyncHandler(async (req, res) => {
+  const data = await authService.loginWithPassword(req.body, meta(req));
+  return ok(res, data);
+});
+
+export const forgotPassword = asyncHandler(async (req, res) => {
+  const data = await authService.requestPasswordReset(req.body);
+  return created(res, data);
+});
+
+export const resetPassword = asyncHandler(async (req, res) => {
+  const data = await authService.resetPassword(req.body, meta(req));
+  return ok(res, data);
+});
+
 export const refresh = asyncHandler(async (req, res) => {
   const data = await authService.rotateRefresh(req.body, meta(req));
   return ok(res, data);
 });
 
 export const logout = asyncHandler(async (req, res) => {
-  await authService.logout({ userId: req.user.id, refreshToken: req.body.refreshToken });
+  await authService.logout({
+    userId: req.user.id,
+    refreshToken: req.body.refreshToken,
+    pushToken: req.body.pushToken,
+  });
   return noContent(res);
 });
 

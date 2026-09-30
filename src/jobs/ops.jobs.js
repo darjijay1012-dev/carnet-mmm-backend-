@@ -14,6 +14,8 @@ import { getStoreSettings } from "../modules/admin/settings/storeSettings.js";
 import { lowStockAlert } from "../services/emailTemplates.js";
 import { syncTracking } from "../modules/order/shipping.service.js";
 import { syncPendingRefunds, syncReturnTracking } from "../modules/order/returnFlow.service.js";
+import { restockOrder } from "../modules/payment/payment.service.js";
+import { releaseCouponUsage } from "../modules/coupon/coupon.service.js";
 
 const t = (op) => mongoose.trusted(op);
 const MS_MIN = 60 * 1000;
@@ -172,7 +174,7 @@ export const lowStockScan = {
 export const expireStalePayments = {
   key: "expire-stale-payments",
   title: "Expire stale payments",
-  description: "Cancels unpaid online orders after 30 minutes and restocks their items.",
+  description: "Cancels unpaid online orders after 30 minutes, restocks their items and returns their coupons.",
   schedule: "*/10 * * * *",
   category: "maintenance",
   defaultEnabled: true,
@@ -188,25 +190,14 @@ export const expireStalePayments = {
       .lean();
     if (!stale.length) return { affected: 0 };
 
+    let expired = 0;
     for (const order of stale) {
-      // Restock first: if the status update then fails the job retries and the
-      // dedupe is the status filter itself, so a double-restock is impossible
-      // only once the status has actually changed. Order matters here.
-      for (const item of order.items ?? []) {
-        if (item.variantId) {
-          await Product.updateOne(
-            { _id: item.productId, "variants._id": item.variantId },
-            { $inc: { "variants.$.stock": item.qty, salesCount: -item.qty } },
-          );
-        } else {
-          await Product.updateOne(
-            { _id: item.productId },
-            { $inc: { stock: item.qty, salesCount: -item.qty } },
-          );
-        }
-      }
-      await Order.updateOne(
-        { _id: order._id, status: "pending_payment" },
+      // Claim the order first with a conditional update, and only restock if
+      // the claim succeeded. The previous restock-then-update order double-
+      // counted stock whenever a payment was captured in between: the items
+      // went back on the shelf for an order that then turned out to be paid.
+      const claimed = await Order.findOneAndUpdate(
+        { _id: order._id, status: "pending_payment", "payment.status": t({ $nin: ["paid", "refunded"] }) },
         {
           $set: {
             status: "cancelled",
@@ -217,10 +208,16 @@ export const expireStalePayments = {
             timeline: { code: "cancelled", label: "Cancelled — payment not completed", at: new Date(), done: true },
           },
         },
+        { new: true },
       );
+      if (!claimed) continue;
+      await restockOrder(claimed);
+      // The coupon was never really spent — let the customer use it again.
+      await releaseCouponUsage(claimed._id).catch(() => {});
+      expired += 1;
     }
-    logger.info({ count: stale.length }, "Expired stale pending-payment orders.");
-    return { affected: stale.length };
+    logger.info({ count: expired }, "Expired stale pending-payment orders.");
+    return { affected: expired };
   },
 };
 

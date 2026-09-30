@@ -1,9 +1,14 @@
+import mongoose from "mongoose";
 import ApiError from "../../utils/ApiError.js";
 import Order, { Refund } from "../order/order.model.js";
+import Cart from "../cart/cart.model.js";
+import Product from "../product/product.model.js";
 import { verifySignature } from "../../services/razorpay.service.js";
 import logger from "../../config/logger.js";
 import { sendOrderConfirmationEmail } from "../order/orderEmail.js";
 import { autoShip } from "../order/shipping.service.js";
+import { enqueue } from "../notification/notification.service.js";
+import { releaseCouponUsage } from "../coupon/coupon.service.js";
 
 const advanceTimeline = (order, code, label) => {
   const entry = order.timeline.find((t) => t.code === code);
@@ -17,12 +22,91 @@ const advanceTimeline = (order, code, label) => {
   }
 };
 
+/**
+ * Move an order's quantities back onto the shelf (`sign` +1) or off it again
+ * (`sign` -1). salesCount moves the opposite way.
+ */
+const adjustStock = async (order, sign) => {
+  for (const item of order.items ?? []) {
+    const qty = sign * item.qty;
+    if (item.variantId) {
+      await Product.updateOne(
+        { _id: item.productId, "variants._id": item.variantId },
+        { $inc: { "variants.$.stock": qty, salesCount: -qty } },
+      );
+    } else {
+      await Product.updateOne({ _id: item.productId }, { $inc: { stock: qty, salesCount: -qty } });
+    }
+  }
+};
+
+/** Put an unpaid order's items back on the shelf. */
+export const restockOrder = (order) => adjustStock(order, +1);
+
+/**
+ * Record a captured online payment. The single place an order flips to paid,
+ * shared by the app's verify call and the Razorpay `payment.captured` webhook.
+ *
+ * Both usually fire for the same payment, seconds apart, in either order. The
+ * conditional update below lets exactly one of them win; only the winner sends
+ * the confirmation email, the push and the shipment booking, so the customer
+ * never gets two "order confirmed" messages. Returns the order and whether
+ * this call was the one that marked it paid.
+ */
+export const markOrderPaid = async ({ razorpayOrderId, razorpayPaymentId, razorpaySignature = null, paidAt }) => {
+  const order = await Order.findOneAndUpdate(
+    {
+      "payment.razorpayOrderId": razorpayOrderId,
+      "payment.status": mongoose.trusted({ $nin: ["paid", "refunded"] }),
+    },
+    {
+      $set: {
+        "payment.status": "paid",
+        "payment.razorpayPaymentId": razorpayPaymentId,
+        ...(razorpaySignature ? { "payment.razorpaySignature": razorpaySignature } : {}),
+        "payment.paidAt": paidAt ?? new Date(),
+      },
+    },
+    { new: true },
+  );
+
+  if (!order) {
+    return { order: await Order.findOne({ "payment.razorpayOrderId": razorpayOrderId }), marked: false };
+  }
+
+  // A payment captured after the 30-minute expiry job cancelled the order still
+  // has to be honoured — the customer was charged. Revive it rather than
+  // leaving a paid order cancelled; the admin sees it as a normal new order.
+  if (order.status === "pending_payment" || order.status === "cancelled") {
+    if (order.status === "cancelled") {
+      logger.warn({ orderId: order._id }, "Payment captured for an order already expired; reviving it.");
+      order.cancelReason = null;
+      // The expiry put the stock back; take it out again for the revived order.
+      await adjustStock(order, -1);
+    }
+    order.status = "placed";
+  }
+  advanceTimeline(order, "placed", "Order Placed");
+  await order.save();
+
+  sendOrderConfirmationEmail(order).catch(() => {});
+  autoShip(order, "placed").catch(() => {});
+  enqueue({
+    userId: order.userId,
+    type: "payment_success",
+    title: `Payment received for #${order.orderNumber}`,
+    body: `We've received ₹${order.total}. Your order is being prepared.`,
+    deepLink: `/order/${order._id}`,
+    iconKey: "check",
+    tintKey: "success",
+  }).catch(() => {});
+
+  return { order, marked: true };
+};
+
 export const verifyPayment = async (userId, body) => {
   const order = await Order.findOne({ _id: body.orderId, userId });
   if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
-  if (order.payment.status === "paid") {
-    throw ApiError.conflict("ORDER_ALREADY_PROCESSED", "Payment already processed");
-  }
   if (order.payment.razorpayOrderId !== body.razorpayOrderId) {
     throw ApiError.badRequest("INVALID_ORDER", "Razorpay order mismatch");
   }
@@ -34,24 +118,19 @@ export const verifyPayment = async (userId, body) => {
   });
   if (!ok) throw ApiError.badRequest("INVALID_SIGNATURE", "Payment signature invalid");
 
-  order.payment.status = "paid";
-  order.payment.razorpayPaymentId = body.razorpayPaymentId;
-  order.payment.razorpaySignature = body.razorpaySignature;
-  order.payment.paidAt = new Date();
-  order.status = "placed";
-  advanceTimeline(order, "placed", "Order Placed");
-
-  await order.save();
-
-  // Book the Shiprocket shipment if Settings → Shipping says "on placement".
-  autoShip(order, "placed").catch(() => {});
-  sendOrderConfirmationEmail(order).catch(() => {});
+  // Idempotent: when the webhook got here first the order is already paid, and
+  // the app must still land on its confirmation screen, not an error.
+  const { order: paid } = await markOrderPaid({
+    razorpayOrderId: body.razorpayOrderId,
+    razorpayPaymentId: body.razorpayPaymentId,
+    razorpaySignature: body.razorpaySignature,
+  });
 
   return {
     order: {
-      id: order._id,
-      status: order.status,
-      payment: { status: order.payment.status, paidAt: order.payment.paidAt },
+      id: paid._id,
+      status: paid.status,
+      payment: { status: paid.payment.status, paidAt: paid.payment.paidAt },
     },
   };
 };
@@ -66,17 +145,68 @@ export const confirmCod = async (userId, { orderId, agreed }) => {
   return { order: { id: order._id, status: order.status } };
 };
 
-export const cancelPayment = async (userId, { orderId, reason }) => {
-  const order = await Order.findOne({ _id: orderId, userId });
-  if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
-  if (order.payment.status !== "pending") {
-    throw ApiError.conflict("PAYMENT_NOT_PENDING", "Cannot cancel a non-pending payment");
+
+/**
+ * Put an abandoned order's lines back into the customer's cart, so backing out
+ * of the Razorpay sheet returns them to the basket they had rather than an
+ * empty cart (placing the order cleared it).
+ */
+const restoreCart = async (order) => {
+  const cart = await Cart.findOneAndUpdate(
+    { userId: order.userId },
+    { $setOnInsert: { userId: order.userId } },
+    { new: true, upsert: true },
+  );
+  for (const it of order.items ?? []) {
+    const existing = cart.items.find((i) => i.productId === it.productId && i.variantId === (it.variantId ?? null));
+    if (existing) existing.qty = Math.max(existing.qty, it.qty);
+    else cart.items.push({ productId: it.productId, variantId: it.variantId ?? null, qty: it.qty });
   }
-  order.payment.status = "cancelled";
-  order.status = "cancelled";
-  order.cancelReason = reason ?? "user_dismissed";
-  await order.save();
-  return { order: { id: order._id, status: order.status } };
+  // Re-validated on the next cart read, and dropped with a notice if it no
+  // longer applies.
+  if (order.couponCode && !cart.appliedCouponCode) cart.appliedCouponCode = order.couponCode;
+  await cart.save();
+};
+
+/**
+ * The customer abandoned an online payment (closed the Razorpay sheet and left
+ * checkout). Cancels the unpaid order, restocks it, returns the coupon, and
+ * restores the cart. Only ever touches an order that is still unpaid.
+ */
+export const cancelPayment = async (userId, { orderId, reason }) => {
+  const order = await Order.findOneAndUpdate(
+    {
+      _id: orderId,
+      userId,
+      status: "pending_payment",
+      "payment.status": mongoose.trusted({ $in: ["pending", "failed"] }),
+    },
+    {
+      $set: {
+        status: "cancelled",
+        "payment.status": "cancelled",
+        cancelReason: reason ?? "Payment not completed",
+      },
+      $push: {
+        timeline: { code: "cancelled", label: "Cancelled — payment not completed", at: new Date(), done: true },
+      },
+    },
+    { new: true },
+  );
+
+  if (!order) {
+    const existing = await Order.findOne({ _id: orderId, userId }).lean();
+    if (!existing) throw ApiError.notFound("ORDER_NOT_FOUND");
+    // Already paid (webhook won the race) or already cancelled: report the
+    // state instead of failing, so the app can route accordingly.
+    return { order: { id: existing._id, status: existing.status, paymentStatus: existing.payment?.status }, restored: false };
+  }
+
+  await restockOrder(order);
+  await releaseCouponUsage(order._id);
+  await restoreCart(order).catch((err) => logger.warn({ err, orderId: order._id }, "Cart restore failed"));
+
+  return { order: { id: order._id, status: order.status, paymentStatus: order.payment.status }, restored: true };
 };
 
 export const getRefundStatus = async (userId, paymentId) => {

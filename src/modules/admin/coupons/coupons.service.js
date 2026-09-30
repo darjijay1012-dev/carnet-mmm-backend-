@@ -3,6 +3,9 @@ import Order from "../../order/order.model.js";
 import ApiError from "../../../utils/ApiError.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import { writeAudit } from "../models/auditLog.model.js";
+import { EXPIRED_COUPON_GRACE_DAYS } from "../../../jobs/coupon.jobs.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const TYPE_FROM = { percent: "percentage", flat: "flat", freeship: "freeship" };
 const TYPE_TO = { percentage: "percent", flat: "flat", freeship: "freeship" };
@@ -30,6 +33,11 @@ const toAdminCoupon = (c) => ({
   expiresAt: c.expiresAt,
   active: c.isActive,
   status: statusOf(c),
+  // When the cleanup job deletes an expired coupon (null while it is live).
+  purgesAt:
+    statusOf(c) === "expired" && c.expiresAt
+      ? new Date(new Date(c.expiresAt).getTime() + EXPIRED_COUPON_GRACE_DAYS * DAY_MS)
+      : null,
   applicableCategories: c.eligibleCategoryIds ?? [],
   applicableProducts: c.eligibleProductIds ?? [],
 });

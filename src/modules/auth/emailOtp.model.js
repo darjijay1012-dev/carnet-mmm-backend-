@@ -21,7 +21,10 @@ const emailOtpSchema = new Schema(
   {
     _id: { type: String, default: newSessionId },
     email: { type: String, required: true, lowercase: true, trim: true, index: true },
-    purpose: { type: String, enum: ["login", "signup"], required: true },
+    // login  – sign in by code
+    // signup – verify the address before the account is created
+    // reset  – prove ownership of the address before replacing the password
+    purpose: { type: String, enum: ["login", "signup", "reset"], required: true },
     codeHash: { type: String, required: true },
     attempts: { type: Number, default: 0 },
     lockedUntil: { type: Date, default: null },
@@ -35,6 +38,10 @@ const emailOtpSchema = new Schema(
       name: { type: String, default: null },
       phone: { type: String, default: null },
     },
+    // argon2 hash of the password chosen on the signup form, held until the
+    // address is verified. Never the plaintext: the document outlives the
+    // request and a database read must not reveal what the user typed.
+    pendingPasswordHash: { type: String, default: null },
     // TTL index — Mongo drops the document once the code expires, so there is no
     // cleanup job and an expired session can never be verified.
     expiresAt: { type: Date, required: true, index: { expires: 0 } },

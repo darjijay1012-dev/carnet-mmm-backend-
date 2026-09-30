@@ -19,7 +19,7 @@ const buildStore = () => {
  * Build a rate limiter. Uses Redis when available, falls back to in-memory
  * (per-process) — fine for single-instance dev.
  */
-export const buildLimiter = ({ windowMs, limit, keyGenerator, name }) =>
+export const buildLimiter = ({ windowMs, limit, keyGenerator, name, skipSuccessfulRequests = false }) =>
   rateLimit({
     windowMs,
     limit,
@@ -29,7 +29,7 @@ export const buildLimiter = ({ windowMs, limit, keyGenerator, name }) =>
     handler,
     store: buildStore(),
     skipFailedRequests: false,
-    skipSuccessfulRequests: false,
+    skipSuccessfulRequests,
     requestPropertyName: `rateLimit:${name ?? "default"}`,
   });
 
@@ -52,6 +52,17 @@ export const emailOtpVerifyLimiter = buildLimiter({
   limit: 20,
   keyGenerator: (req) => `otp-verify:${req.body?.email ?? req.ip}`,
   name: "otp-verify",
+});
+
+// Password guessing: 8 failed attempts per address per 15 minutes. Keyed on
+// the email, not the IP, so rotating IPs doesn't buy extra guesses against one
+// account; successful sign-ins don't count toward the cap.
+export const passwordLoginLimiter = buildLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 8,
+  keyGenerator: (req) => `pw-login:${String(req.body?.email ?? req.ip).trim().toLowerCase()}`,
+  name: "password-login",
+  skipSuccessfulRequests: true,
 });
 
 export const searchSuggestLimiter = buildLimiter({

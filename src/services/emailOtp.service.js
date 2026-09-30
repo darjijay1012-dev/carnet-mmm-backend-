@@ -5,11 +5,11 @@ import ApiError from "../utils/ApiError.js";
 import { maskEmail, normalizeEmail } from "../utils/email.js";
 import EmailOtp from "../modules/auth/emailOtp.model.js";
 import { sendMail } from "./mail.service.js";
-import { otpLogin, otpSignup } from "./emailTemplates.js";
+import { otpLogin, otpPasswordReset, otpSignup } from "./emailTemplates.js";
 
 /**
- * Email OTP issuing + verification. The single authentication factor for the
- * customer app — there is no password and no SMS path.
+ * Email OTP issuing + verification: sign-in codes, signup verification and
+ * password-reset codes. There is no SMS path.
  *
  * Everything above this file (auth.service.js) depends on the three exported
  * functions only, so swapping Gmail SMTP for a transactional provider later is
@@ -36,11 +36,14 @@ const hashCode = (code, email) =>
 
 const ttlMinutes = () => Math.max(1, Math.round(env.EMAIL_OTP_TTL_SECONDS / 60));
 
+const TEMPLATES = {
+  signup: ({ code, name }) => otpSignup({ code, ttlMinutes: ttlMinutes(), name }),
+  reset: ({ code }) => otpPasswordReset({ code, ttlMinutes: ttlMinutes() }),
+  login: ({ code }) => otpLogin({ code, ttlMinutes: ttlMinutes() }),
+};
+
 const deliver = async ({ email, code, purpose, name }) => {
-  const tpl =
-    purpose === "signup"
-      ? otpSignup({ code, ttlMinutes: ttlMinutes(), name })
-      : otpLogin({ code, ttlMinutes: ttlMinutes() });
+  const tpl = (TEMPLATES[purpose] ?? TEMPLATES.login)({ code, name });
   // critical: a failure here must reach the client, not be logged and forgotten.
   await sendMail({ to: email, ...tpl, critical: true });
 };
@@ -59,7 +62,7 @@ const session = (doc) => ({
  * otherwise a user who taps "resend" twice would have two live codes and the
  * attempt counter would be split across them.
  */
-export const requestOtp = async ({ email, purpose, profile = null }) => {
+export const requestOtp = async ({ email, purpose, profile = null, passwordHash = null }) => {
   const addr = normalizeEmail(email);
 
   await EmailOtp.deleteMany({ email: addr, purpose, consumedAt: null });
@@ -71,6 +74,7 @@ export const requestOtp = async ({ email, purpose, profile = null }) => {
     codeHash: hashCode(code, addr),
     expiresAt: new Date(Date.now() + env.EMAIL_OTP_TTL_SECONDS * 1000),
     pendingProfile: profile ? { name: profile.name, phone: profile.phone } : undefined,
+    pendingPasswordHash: passwordHash,
   });
 
   try {
@@ -131,11 +135,14 @@ export const resendOtp = async ({ sessionId }) => {
  * Check a code. Returns the session document on success so the caller can read
  * `purpose` and `pendingProfile`; throws ApiError on every failure path.
  */
-export const verifyOtp = async ({ sessionId, email, otp }) => {
+export const verifyOtp = async ({ sessionId, email, otp, purposes = ["login", "signup"] }) => {
   const addr = normalizeEmail(email);
   const doc = await EmailOtp.findById(sessionId);
 
-  if (!doc || doc.consumedAt || doc.email !== addr) {
+  // `purposes` stops a code from being spent on the wrong flow — a password
+  // reset code must never open a plain session through verify-otp, and a
+  // sign-in code must never be accepted as proof for a password change.
+  if (!doc || doc.consumedAt || doc.email !== addr || !purposes.includes(doc.purpose)) {
     throw ApiError.badRequest("INVALID_OTP", "This code is no longer valid. Request a new one.", {
       field: "otp",
     });

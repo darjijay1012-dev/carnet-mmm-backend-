@@ -72,6 +72,42 @@ export const otpSignup = ({ code, ttlMinutes, name }) => ({
   ),
 });
 
+export const otpPasswordReset = ({ code, ttlMinutes }) => ({
+  subject: `${code} is your ${BRAND} password reset code`,
+  text: [
+    `Your ${BRAND} password reset code is ${code}.`,
+    ``,
+    `Enter it in the app to choose a new password. It expires in ${ttlMinutes} minutes and can only be used once.`,
+    `If you didn't ask to reset your password, ignore this email — your password stays the same.`,
+  ].join("\n"),
+  html: shell(
+    "Reset your password",
+    `${codeBlock(code)}
+     <p style="margin:0;font-size:14px;color:${MUTED};line-height:1.6;">
+       Enter this code in the app to choose a new password. It expires in <strong style="color:${INK};">${ttlMinutes} minutes</strong> and works only once.
+     </p>`,
+    `You are receiving this because a password reset was requested for this address on ${BRAND}. If that was not you, ignore this email — your password is not changed without the code above.`,
+  ),
+});
+
+export const passwordChanged = ({ name }) => ({
+  subject: `Your ${BRAND} password was changed`,
+  text: [
+    `${name ? `Hi ${name},` : "Hi,"}`,
+    ``,
+    `The password for your ${BRAND} account was just changed, and every other device was signed out.`,
+    `If this wasn't you, reset your password from the app straight away and contact support.`,
+  ].join("\n"),
+  html: shell(
+    "Your password was changed",
+    `<p style="margin:0;font-size:14px;color:${MUTED};line-height:1.6;">
+       ${name ? `Hi ${name}, the` : "The"} password for your account was just changed, and every other device was signed out.
+       If this wasn't you, reset your password from the app straight away and contact support.
+     </p>`,
+    `This is a security notice about your ${BRAND} account.`,
+  ),
+});
+
 export const welcome = ({ name }) => ({
   subject: `Welcome to ${BRAND}`,
   text: [

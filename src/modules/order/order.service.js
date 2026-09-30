@@ -6,8 +6,8 @@ import { buildCursorPage, decodeCursor } from "../../utils/pagination.js";
 import Address from "../address/address.model.js";
 import Product from "../product/product.model.js";
 import Cart from "../cart/cart.model.js";
-import { hydrateCart, getOrCreateCart } from "../cart/cart.service.js";
-import { evaluateCoupon } from "../coupon/coupon.service.js";
+import { couponContext, hydrateCart, getOrCreateCart, resolveCartCoupon } from "../cart/cart.service.js";
+import { evaluateCoupon, releaseCouponUsage } from "../coupon/coupon.service.js";
 import { CouponUsage } from "../coupon/coupon.model.js";
 import { createOrder as createRzpOrder } from "../../services/razorpay.service.js";
 import { resolvePaymentPolicy } from "../admin/settings/paymentPolicy.js";
@@ -163,17 +163,28 @@ export const quote = async (userId, { addressId, couponCode }) => {
   if (!cartDoc.items.length) throw ApiError.badRequest("CART_EMPTY", "Cart is empty");
 
   // Priced for this address's state: in-state and out-of-state rates differ.
+  // Hydrating also re-checks the cart's saved coupon and removes it if the
+  // cart no longer qualifies.
   const hydrated = await hydrateCart(cartDoc, { state: address.state });
-  const code = couponCode ?? cartDoc.appliedCouponCode;
-  let discount = 0;
-  if (code) {
-    const result = await evaluateCoupon({
-      code,
+  let code = hydrated.summary.appliedCouponCode;
+  let discount = hydrated.summary.discount;
+  let couponNotice = hydrated.summary.couponNotice ?? null;
+
+  // A code the client passed explicitly that isn't the cart's saved one.
+  // Like the cart's own coupon, an invalid one is dropped with a notice rather
+  // than failing the quote: a quote exists to show the customer the real total,
+  // and "your coupon was removed because…" is more useful than a dead end.
+  const requested = couponCode ? couponCode.trim().toUpperCase() : null;
+  if (requested && requested !== code) {
+    const r = await resolveCartCoupon({
+      code: requested,
       userId,
       subtotal: hydrated.summary.subtotal,
-      productIds: hydrated.items.map((l) => l.productId),
+      lines: hydrated.items,
     });
-    discount = result.discount;
+    code = r.code;
+    discount = r.discount;
+    couponNotice = r.notice ?? couponNotice;
   }
   const subtotal = hydrated.summary.subtotal;
   const delivery = hydrated.summary.delivery;
@@ -192,6 +203,7 @@ export const quote = async (userId, { addressId, couponCode }) => {
     discount,
     total,
     couponCode: code ?? null,
+    couponNotice,
     codAvailable: policy.codAvailable,
     codUnavailableReason: policy.codUnavailableReason,
     onlineAvailable: policy.onlineAvailable,
@@ -319,7 +331,7 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
           code,
           userId,
           subtotal,
-          productIds: items.map((i) => i.productId),
+          ...couponContext(items),
         });
         discount = r.discount;
         couponDoc = r.coupon;
@@ -473,6 +485,8 @@ export const cancelOrder = async (userId, id, { reason, notes }) => {
 
   await order.save();
   if (refund?.settled) await settleRefund(refund.doc);
+  // The order never completed, so the coupon it spent goes back to the customer.
+  await releaseCouponUsage(order._id).catch(() => {});
   cancelShipment(order).catch(() => {});
   return orderResponse(await Order.findById(order._id));
 };
