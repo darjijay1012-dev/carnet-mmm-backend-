@@ -6,6 +6,7 @@ import { maskEmail, normalizeEmail } from "../utils/email.js";
 import EmailOtp from "../modules/auth/emailOtp.model.js";
 import { sendMail } from "./mail.service.js";
 import { otpLogin, otpPasswordReset, otpSignup } from "./emailTemplates.js";
+import { isReviewerEmail } from "./reviewerAccount.service.js";
 
 /**
  * Email OTP issuing + verification: sign-in codes, signup verification and
@@ -22,7 +23,9 @@ import { otpLogin, otpPasswordReset, otpSignup } from "./emailTemplates.js";
  * generator state and compute the next one, which would let them log in as
  * anyone whose address they know.
  */
-const generateCode = () => {
+const generateCode = (email) => {
+  // Play review account: fixed code, see reviewerAccount.service.js.
+  if (isReviewerEmail(email)) return env.REVIEWER_OTP;
   const len = env.EMAIL_OTP_LENGTH;
   const min = 10 ** (len - 1);
   const max = 10 ** len;
@@ -43,6 +46,8 @@ const TEMPLATES = {
 };
 
 const deliver = async ({ email, code, purpose, name }) => {
+  // The reviewer types the fixed code; there is no inbox to send it to.
+  if (isReviewerEmail(email)) return;
   const tpl = (TEMPLATES[purpose] ?? TEMPLATES.login)({ code, name });
   // critical: a failure here must reach the client, not be logged and forgotten.
   await sendMail({ to: email, ...tpl, critical: true });
@@ -67,7 +72,7 @@ export const requestOtp = async ({ email, purpose, profile = null, passwordHash 
 
   await EmailOtp.deleteMany({ email: addr, purpose, consumedAt: null });
 
-  const code = generateCode();
+  const code = generateCode(addr);
   const doc = await EmailOtp.create({
     email: addr,
     purpose,
@@ -104,14 +109,14 @@ export const resendOtp = async ({ sessionId }) => {
   const now = Date.now();
   const elapsed = (now - doc.lastSentAt.getTime()) / 1000;
   const cooldown = env.EMAIL_OTP_RESEND_COOLDOWN_SECONDS;
-  if (elapsed < cooldown) {
+  if (elapsed < cooldown && !isReviewerEmail(doc.email)) {
     const retryAfter = Math.ceil(cooldown - elapsed);
     throw ApiError.tooMany("OTP_COOLDOWN", `Please wait ${retryAfter}s before requesting another code.`, {
       details: { retryAfter },
     });
   }
 
-  const code = generateCode();
+  const code = generateCode(doc.email);
   doc.codeHash = hashCode(code, doc.email);
   doc.expiresAt = new Date(now + env.EMAIL_OTP_TTL_SECONDS * 1000);
   doc.lastSentAt = new Date(now);
@@ -149,7 +154,10 @@ export const verifyOtp = async ({ sessionId, email, otp, purposes = ["login", "s
   }
 
   const now = new Date();
-  if (doc.lockedUntil && doc.lockedUntil > now) {
+  // The reviewer code is public, so a lockout would only let strangers lock the
+  // reviewer out mid-review; wrong codes still fail, they just never lock.
+  const reviewer = isReviewerEmail(addr);
+  if (!reviewer && doc.lockedUntil && doc.lockedUntil > now) {
     throw ApiError.tooMany("MAX_ATTEMPTS_EXCEEDED", "Too many wrong codes. Try again later.", {
       details: { lockoutUntil: doc.lockedUntil.toISOString() },
     });
@@ -159,6 +167,9 @@ export const verifyOtp = async ({ sessionId, email, otp, purposes = ["login", "s
   }
 
   if (hashCode(otp, addr) !== doc.codeHash) {
+    if (reviewer) {
+      throw ApiError.badRequest("INVALID_OTP", "The code you entered is incorrect.", { field: "otp" });
+    }
     // Atomic increment: two concurrent wrong guesses under read-modify-save
     // would lose an update and hand the attacker a free extra try.
     const updated = await EmailOtp.findOneAndUpdate(

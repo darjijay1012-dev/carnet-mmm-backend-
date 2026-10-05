@@ -3,6 +3,7 @@ import RedisStore from "rate-limit-redis";
 import { getRedis } from "../config/redis.js";
 import ApiError from "../utils/ApiError.js";
 import { peekStoreSettings } from "../modules/admin/settings/storeSettings.js";
+import { isReviewerEmail } from "../services/reviewerAccount.service.js";
 
 const handler = (_req, _res, next) =>
   next(ApiError.tooMany("RATE_LIMITED", "Too many requests, please slow down."));
@@ -19,7 +20,7 @@ const buildStore = () => {
  * Build a rate limiter. Uses Redis when available, falls back to in-memory
  * (per-process) — fine for single-instance dev.
  */
-export const buildLimiter = ({ windowMs, limit, keyGenerator, name, skipSuccessfulRequests = false }) =>
+export const buildLimiter = ({ windowMs, limit, keyGenerator, name, skipSuccessfulRequests = false, skip }) =>
   rateLimit({
     windowMs,
     limit,
@@ -30,8 +31,13 @@ export const buildLimiter = ({ windowMs, limit, keyGenerator, name, skipSuccessf
     store: buildStore(),
     skipFailedRequests: false,
     skipSuccessfulRequests,
+    ...(skip && { skip }),
     requestPropertyName: `rateLimit:${name ?? "default"}`,
   });
+
+// The Play reviewer address is public, so anyone could burn its budget and lock
+// the reviewer out mid-review. Its code is fixed anyway; there is nothing to guard.
+const skipReviewer = (req) => isReviewerEmail(req.body?.email);
 
 // Per-endpoint presets (mirrors BACKEND_API.md §20)
 // Email OTP issuing: 5 per address per 15 minutes. Higher than the old SMS cap
@@ -43,6 +49,7 @@ export const emailOtpRequestLimiter = buildLimiter({
   limit: 5,
   keyGenerator: (req) => `otp-req:${req.body?.email ?? req.body?.sessionId ?? req.ip}`,
   name: "otp-request",
+  skip: skipReviewer,
 });
 
 // Verify request-level cap. The real brute-force defence is the 5-attempt
@@ -52,6 +59,7 @@ export const emailOtpVerifyLimiter = buildLimiter({
   limit: 20,
   keyGenerator: (req) => `otp-verify:${req.body?.email ?? req.ip}`,
   name: "otp-verify",
+  skip: skipReviewer,
 });
 
 // Password guessing: 8 failed attempts per address per 15 minutes. Keyed on

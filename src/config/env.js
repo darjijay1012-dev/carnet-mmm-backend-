@@ -35,6 +35,17 @@ const envSchema = z.object({
   EMAIL_OTP_LOCKOUT_MINUTES: z.coerce.number().int().positive().default(15),
   EMAIL_OTP_RESEND_COOLDOWN_SECONDS: z.coerce.number().int().nonnegative().default(60),
 
+  // Google Play review account. Store reviewers cannot receive our emails, so
+  // this one address skips delivery and always accepts REVIEWER_OTP. The
+  // account and a delivery address are created at boot (reviewerAccount.service).
+  // Set REVIEWER_LOGIN_ENABLED=false to switch it off once review is done.
+  REVIEWER_LOGIN_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v !== "false"),
+  REVIEWER_EMAIL: z.string().email().default("testing@carnet.com"),
+  REVIEWER_OTP: z.string().regex(/^\d{4,8}$/).default("123456"),
+
   // Marketing cron. Schedules are evaluated in CRON_TIMEZONE, so "10:00" means
   // 10:00 for the customer regardless of where the container runs.
   CRON_ENABLED: z
