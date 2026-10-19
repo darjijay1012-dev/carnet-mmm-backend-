@@ -10,6 +10,9 @@ const ticketSummary = (t) => ({
   orderId: t.orderId,
   status: t.status,
   lastMessageAt: t.lastMessageAt,
+  // The app shows an unread dot when support has answered since the customer
+  // last opened the thread, so it needs to know when we last replied.
+  lastAgentReplyAt: t.lastAgentReplyAt ?? null,
   createdAt: t.createdAt,
 });
 
