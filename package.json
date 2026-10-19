@@ -17,6 +17,7 @@
     "seed:admin": "node src/modules/admin/seed.admin.js",
     "migrate:email-auth": "node scripts/migrate-email-auth.js",
     "migrate:payment-settings": "node scripts/migrate-payment-settings.js",
+    "migrate:support-phone": "node scripts/migrate-support-phone.js",
     "test": "node --test"
   },
   "dependencies": {

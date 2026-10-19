@@ -10,3 +10,6 @@ tmp/
 coverage/
 .idea/
 .vscode/
+
+# Pre-write backups taken by scripts/fix-*.js — contains production data.
+backups/
