@@ -13,3 +13,6 @@ coverage/
 
 # Pre-write backups taken by scripts/fix-*.js — contains production data.
 backups/
+
+# Generated email previews (npm run email:preview).
+email-previews/

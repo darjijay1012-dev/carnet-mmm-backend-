@@ -27,6 +27,8 @@ export const createTicket = asyncHandler(async (req, res) => {
     message: req.body.message,
     attachments: req.body.attachments ?? [],
   });
+  // A new ticket is one thread waiting on us; drives the admin Inbox badge.
+  await SupportTicket.updateOne({ _id: ticket._id }, { $set: { adminUnreadCount: 1 } });
   return created(res, ticketSummary(ticket));
 });
 
@@ -62,6 +64,7 @@ export const reply = asyncHandler(async (req, res) => {
     attachments: req.body.attachments ?? [],
   });
   ticket.lastMessageAt = msg.createdAt;
+  ticket.adminUnreadCount = (ticket.adminUnreadCount ?? 0) + 1;
   if (ticket.status === "resolved" || ticket.status === "closed") ticket.status = "open";
   await ticket.save();
   return created(res, {

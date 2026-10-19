@@ -1,16 +1,26 @@
 import { z } from "zod";
 
+/**
+ * Lowercase on purpose: the Inbox is backed by SupportTicket, whose statuses
+ * are lowercase, and the admin client already sends them that way.
+ */
 export const listSchema = z
   .object({
-    tab: z.enum(["All", "Open", "Bulk", "Resolved"]).optional(),
-    search: z.string().trim().optional(),
+    status: z.enum(["all", "open", "pending", "resolved", "closed"]).optional(),
+    category: z
+      .enum(["all", "delivery", "payment", "return", "feedback", "other"])
+      .optional(),
+    search: z.string().trim().max(120).optional(),
     page: z.coerce.number().int().positive().optional(),
     limit: z.coerce.number().int().positive().max(100).optional(),
   })
   .passthrough();
 
 export const sendMessageSchema = z.object({
-  text: z.string().trim().min(1).max(4000),
+  // The admin client posts `body`; older callers post `text`. Accept either so
+  // a reply is never rejected over the field name.
+  text: z.string().trim().min(1).max(4000).optional(),
+  body: z.string().trim().min(1).max(4000).optional(),
   attachments: z
     .array(
       z.object({
@@ -20,24 +30,13 @@ export const sendMessageSchema = z.object({
     )
     .optional()
     .default([]),
+}).refine((v) => Boolean(v.text ?? v.body), {
+  message: "A reply cannot be empty",
+  path: ["body"],
 });
 
 export const statusSchema = z.object({
-  status: z.enum(["Open", "Resolved", "Bulk Inquiry"]),
-});
-
-export const quoteSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        productId: z.string(),
-        qty: z.number().int().positive(),
-        negotiatedPrice: z.number().min(0),
-      }),
-    )
-    .min(1),
-  validUntil: z.string().optional(),
-  notes: z.string().optional().default(""),
+  status: z.enum(["open", "pending", "resolved", "closed"]),
 });
 
 export const quickReplySchema = z.object({

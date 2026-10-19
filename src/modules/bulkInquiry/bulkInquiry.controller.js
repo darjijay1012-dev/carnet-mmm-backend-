@@ -1,4 +1,6 @@
 import asyncHandler from "../../utils/asyncHandler.js";
+import { bulkInquiryAlert } from "../../services/emailTemplates.js";
+import { getStoreSettings } from "../admin/settings/storeSettings.js";
 import { ok, created } from "../../utils/ApiResponse.js";
 import BulkInquiry from "./bulkInquiry.model.js";
 import { notifySlack } from "../../services/slack.service.js";
@@ -19,11 +21,24 @@ export const submit = asyncHandler(async (req, res) => {
       { type: "context", elements: [{ type: "mrkdwn", text: `Phone: ${doc.phone}` }] },
     ],
   );
-  sendMail({
-    to: "bulk@carnet.app",
-    subject: `Bulk inquiry — ${doc.name}`,
-    text: `Name: ${doc.name}\nInstitution: ${doc.institution ?? "—"}\nQuantity: ${doc.quantity ?? "—"}\nNeeded by: ${doc.requiredBy ?? "—"}\nPhone: ${doc.phone}\n\nDetails:\n${doc.productsNeeded}`,
-  });
+  // bulk@carnet.app was never a real mailbox, so every bulk inquiry email went
+  // nowhere. Send to the store address the admin configures instead.
+  getStoreSettings()
+    .then(({ general }) =>
+      sendMail({
+        to: general.storeEmail,
+        ...bulkInquiryAlert({
+          name: doc.name,
+          institution: doc.institution,
+          quantity: doc.quantity,
+          requiredBy: doc.requiredBy,
+          phone: doc.phone,
+          email: doc.email,
+          productsNeeded: doc.productsNeeded,
+        }),
+      }),
+    )
+    .catch(() => {});
 
   return created(res, { id: doc._id, status: doc.status });
 });
