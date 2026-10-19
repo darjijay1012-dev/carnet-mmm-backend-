@@ -46,6 +46,21 @@ const initialsOf = (name) =>
     .map((p) => p[0].toUpperCase())
     .join("");
 
+/**
+ * Is this ticket waiting on us?
+ *
+ * Derived rather than stored so tickets raised before `adminUnreadCount`
+ * existed still count — a backfill would have meant writing to production for
+ * something we can read from the data we already have. A thread is waiting if
+ * it is still live and the customer has spoken more recently than we have.
+ */
+const awaitingReply = (t) => {
+  if (t.status === "resolved" || t.status === "closed") return false;
+  if ((t.adminUnreadCount ?? 0) > 0) return true;
+  if (!t.lastAgentReplyAt) return true;
+  return new Date(t.lastMessageAt) > new Date(t.lastAgentReplyAt);
+};
+
 export const toListRow = (t, user, lastMessage) => ({
   id: t._id,
   customerName: user?.name?.trim() || "Customer",
@@ -60,7 +75,7 @@ export const toListRow = (t, user, lastMessage) => ({
   orderId: t.orderId ?? null,
   lastMessagePreview: (lastMessage?.message ?? "").slice(0, 140),
   lastMessageAt: t.lastMessageAt ?? t.createdAt,
-  unreadCount: t.adminUnreadCount ?? 0,
+  unreadCount: awaitingReply(t) ? Math.max(1, t.adminUnreadCount ?? 0) : 0,
   status: STATUS_FROM_DB[t.status] ?? "open",
   createdAt: t.createdAt,
 });
@@ -242,8 +257,14 @@ export const markRead = async (id) => {
  * messages — "3" should mean three customers need an answer.
  */
 export const unreadCount = async () => {
+  // Mirrors awaitingReply() in the database so the badge and the rows agree.
   const count = await SupportTicket.countDocuments({
-    adminUnreadCount: { $gt: 0 },
+    status: { $in: ["open", "in_progress"] },
+    $or: [
+      { adminUnreadCount: { $gt: 0 } },
+      { lastAgentReplyAt: null },
+      { $expr: { $gt: ["$lastMessageAt", "$lastAgentReplyAt"] } },
+    ],
   });
   return { count, unreadCount: count };
 };
