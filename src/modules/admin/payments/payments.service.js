@@ -1,10 +1,12 @@
 import Order, { Refund } from "../../order/order.model.js";
+import { PAYMENT_METHOD_FROM_DB } from "../admin.mappers.js";
 import ApiError from "../../../utils/ApiError.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import { PAYMENT_METHOD_TO_DB, PAYMENT_STATUS_FROM_DB } from "../admin.mappers.js";
 import { writeAudit } from "../models/auditLog.model.js";
 
-const methodFromOrder = (o) => (o.payment?.method === "cod" ? "COD" : "UPI");
+const methodFromOrder = (o) =>
+  PAYMENT_METHOD_FROM_DB(o.payment?.method, o.payment?.gatewayMethod);
 
 const toPayment = (o) => ({
   id: o.payment?._id ?? `pmt_${o._id}`,
@@ -110,7 +112,16 @@ export const summary = async ({ period = "30D" } = {}) => {
   };
 };
 
-const PALETTE = { UPI: "#1C2951", Card: "#E8A020", COD: "#9298A8", Wallet: "#2D9B4E" };
+const PALETTE = {
+  UPI: "#1C2951",
+  Card: "#E8A020",
+  COD: "#9298A8",
+  Wallet: "#2D9B4E",
+  Netbanking: "#2D4070",
+  EMI: "#B07A1A",
+  "Pay Later": "#6B7280",
+  Online: "#4B5563",
+};
 
 export const methodBreakdown = async ({ period = "30D" } = {}) => {
   const days = period === "90D" ? 90 : period === "7D" ? 7 : 30;
@@ -119,21 +130,34 @@ export const methodBreakdown = async ({ period = "30D" } = {}) => {
 
   const rows = await Order.aggregate([
     { $match: { placedAt: { $gte: since }, status: { $ne: "cancelled" } } },
-    { $group: { _id: "$payment.method", count: { $sum: 1 }, amount: { $sum: "$total" } } },
+    // Group on the real instrument, not just online-vs-cod, so the mix shows
+    // Card / UPI / Netbanking separately instead of calling everything UPI.
+    {
+      $group: {
+        _id: { method: "$payment.method", gateway: "$payment.gatewayMethod" },
+        count: { $sum: 1 },
+        amount: { $sum: "$total" },
+      },
+    },
   ]);
 
-  // Map DB method -> display
+  // Several groups can collapse onto one label (every online order with no
+  // gatewayMethod recorded becomes "Online"), so merge before computing shares.
+  const byLabel = new Map();
   let total = 0;
-  for (const r of rows) total += r.count;
-  return rows.map((r) => {
-    const name = r._id === "cod" ? "COD" : "UPI";
-    return {
-      name,
-      value: total ? Math.round((r.count / total) * 100) : 0,
-      amount: r.amount,
-      color: PALETTE[name] ?? "#9298A8",
-    };
-  });
+  for (const r of rows) {
+    const name = PAYMENT_METHOD_FROM_DB(r._id?.method, r._id?.gateway);
+    const prev = byLabel.get(name) ?? { count: 0, amount: 0 };
+    byLabel.set(name, { count: prev.count + r.count, amount: prev.amount + r.amount });
+    total += r.count;
+  }
+
+  return [...byLabel.entries()].map(([name, v]) => ({
+    name,
+    value: total ? Math.round((v.count / total) * 100) : 0,
+    amount: v.amount,
+    color: PALETTE[name] ?? "#9298A8",
+  }));
 };
 
 export const refund = async (id, body, req) => {

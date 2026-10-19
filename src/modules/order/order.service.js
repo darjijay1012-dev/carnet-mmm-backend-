@@ -4,6 +4,7 @@ import ApiError from "../../utils/ApiError.js";
 import { withOptionalTransaction } from "../../utils/tx.js";
 import { buildCursorPage, decodeCursor } from "../../utils/pagination.js";
 import Address from "../address/address.model.js";
+import User from "../user/user.model.js";
 import Product from "../product/product.model.js";
 import Cart from "../cart/cart.model.js";
 import { couponContext, hydrateCart, getOrCreateCart, resolveCartCoupon } from "../cart/cart.service.js";
@@ -402,6 +403,12 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
 
     const response = { order: orderResponse(resultOrder) };
     if (resultOrder.payment.method === "online") {
+      // Never let a prefill lookup fail an order that is already placed.
+      const payerEmail = await User.findById(userId)
+        .select("email")
+        .lean()
+        .then((u) => u?.email ?? null)
+        .catch(() => null);
       response.razorpay = {
         orderId: rzpOrder.id,
         amount: rzpOrder.amount,
@@ -410,7 +417,10 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
         prefill: {
           contact: resultOrder.address.phone,
           name: resultOrder.address.name,
-          email: null,
+          // Razorpay asks the customer for an email when it is not prefilled,
+          // which is an extra field in the middle of paying. We always have
+          // one: the account is created by email OTP.
+          email: payerEmail,
         },
         theme: { color: "#E8A020" },
         notes: { internalOrderId: resultOrder._id },

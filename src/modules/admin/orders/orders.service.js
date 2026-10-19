@@ -74,12 +74,8 @@ const cancelEffects = async (doc, reason) => {
   return refund;
 };
 
-const adminPaymentMethod = (payment) => {
-  if (!payment) return "UPI";
-  if (payment.method === "cod") return "COD";
-  // Future: read razorpay method (`upi`, `card`, `wallet`) when persisted.
-  return "UPI";
-};
+const adminPaymentMethod = (payment) =>
+  PAYMENT_METHOD_FROM_DB(payment?.method, payment?.gatewayMethod);
 
 const toOrder = (o) => ({
   id: o.orderNumber ?? o._id,

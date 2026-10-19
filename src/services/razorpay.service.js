@@ -83,6 +83,26 @@ export const verifyWebhookSignature = (rawBody, signature) => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
+/**
+ * The instrument the customer actually paid with ("card" | "upi" | "netbanking"
+ * | "wallet" | "emi" | "paylater"), read back from the gateway after capture.
+ *
+ * Razorpay only knows this once the payment exists, so it cannot be set when
+ * the order is created. Returns null rather than throwing: a label is never
+ * worth failing a captured payment over.
+ */
+export const fetchPaymentMethod = async (paymentId) => {
+  const rzp = getClient();
+  if (!rzp || !paymentId) return null;
+  try {
+    const payment = await rzp.payments.fetch(paymentId);
+    return payment?.method ?? null;
+  } catch (err) {
+    logger.warn({ err, paymentId }, "Could not read the payment method from Razorpay");
+    return null;
+  }
+};
+
 export const createRefund = async ({ paymentId, amountInPaise, notes }) => {
   const rzp = getClient();
   if (!rzp) return { id: `rfnd_dev_${Date.now()}`, status: "processed" };
