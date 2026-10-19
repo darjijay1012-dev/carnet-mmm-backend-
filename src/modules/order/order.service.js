@@ -4,6 +4,7 @@ import ApiError from "../../utils/ApiError.js";
 import { withOptionalTransaction } from "../../utils/tx.js";
 import { buildCursorPage, decodeCursor } from "../../utils/pagination.js";
 import Address from "../address/address.model.js";
+import { gstSummarySafe } from "./tax.summary.js";
 import User from "../user/user.model.js";
 import Product from "../product/product.model.js";
 import Cart from "../cart/cart.model.js";
@@ -196,6 +197,17 @@ export const quote = async (userId, { addressId, couponCode }) => {
   // checkout ignored every payment setting the store owner configured.
   const policy = await resolvePaymentPolicy({ orderTotal: total, pincode: address.pincode });
 
+  // The GST contained in this total, computed by the same code that prints the
+  // invoice so the two can never disagree. Display-only: it is already inside
+  // `total`, never added to it.
+  const tax = await gstSummarySafe({
+    items: hydrated.items,
+    discount,
+    delivery,
+    total,
+    address,
+  });
+
   return {
     items: hydrated.items,
     subtotal,
@@ -203,6 +215,7 @@ export const quote = async (userId, { addressId, couponCode }) => {
     deliveryBreakdown: hydrated.summary.deliveryBreakdown,
     discount,
     total,
+    tax,
     couponCode: code ?? null,
     couponNotice,
     codAvailable: policy.codAvailable,
@@ -462,7 +475,9 @@ export const getOrder = async (userId, id) => {
   if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
   const ret = await Return.findOne({ orderId: order._id }).sort({ createdAt: -1 }).lean();
   const refund = ret ? await Refund.findOne({ returnId: ret._id }).sort({ createdAt: -1 }).lean() : null;
-  return orderResponse(order, ret, refund);
+  // Same figure as the tax invoice for this order — see tax.summary.js.
+  const tax = await gstSummarySafe(order.toObject ? order.toObject() : order);
+  return { ...orderResponse(order, ret, refund), tax };
 };
 
 export const cancelOrder = async (userId, id, { reason, notes }) => {
