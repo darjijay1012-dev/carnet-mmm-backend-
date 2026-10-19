@@ -58,6 +58,13 @@ const paymentSchema = new Schema(
       enum: ["pending", "authorized", "paid", "failed", "refunded", "cancelled"],
       default: "pending",
     },
+    /**
+     * The instrument Razorpay actually charged ("card" | "upi" | "netbanking" |
+     * "wallet" | "emi" | "paylater"), read back after capture. `method` above
+     * only says online vs cod, which is why the admin used to label every
+     * online order "UPI".
+     */
+    gatewayMethod: { type: String, default: null },
     razorpayOrderId: { type: String, default: null },
     razorpayPaymentId: { type: String, default: null },
     razorpaySignature: { type: String, default: null },

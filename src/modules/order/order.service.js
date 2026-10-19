@@ -4,6 +4,8 @@ import ApiError from "../../utils/ApiError.js";
 import { withOptionalTransaction } from "../../utils/tx.js";
 import { buildCursorPage, decodeCursor } from "../../utils/pagination.js";
 import Address from "../address/address.model.js";
+import { gstSummarySafe } from "./tax.summary.js";
+import User from "../user/user.model.js";
 import Product from "../product/product.model.js";
 import Cart from "../cart/cart.model.js";
 import { couponContext, hydrateCart, getOrCreateCart, resolveCartCoupon } from "../cart/cart.service.js";
@@ -195,6 +197,17 @@ export const quote = async (userId, { addressId, couponCode }) => {
   // checkout ignored every payment setting the store owner configured.
   const policy = await resolvePaymentPolicy({ orderTotal: total, pincode: address.pincode });
 
+  // The GST contained in this total, computed by the same code that prints the
+  // invoice so the two can never disagree. Display-only: it is already inside
+  // `total`, never added to it.
+  const tax = await gstSummarySafe({
+    items: hydrated.items,
+    discount,
+    delivery,
+    total,
+    address,
+  });
+
   return {
     items: hydrated.items,
     subtotal,
@@ -202,6 +215,7 @@ export const quote = async (userId, { addressId, couponCode }) => {
     deliveryBreakdown: hydrated.summary.deliveryBreakdown,
     discount,
     total,
+    tax,
     couponCode: code ?? null,
     couponNotice,
     codAvailable: policy.codAvailable,
@@ -402,6 +416,12 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
 
     const response = { order: orderResponse(resultOrder) };
     if (resultOrder.payment.method === "online") {
+      // Never let a prefill lookup fail an order that is already placed.
+      const payerEmail = await User.findById(userId)
+        .select("email")
+        .lean()
+        .then((u) => u?.email ?? null)
+        .catch(() => null);
       response.razorpay = {
         orderId: rzpOrder.id,
         amount: rzpOrder.amount,
@@ -410,7 +430,10 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
         prefill: {
           contact: resultOrder.address.phone,
           name: resultOrder.address.name,
-          email: null,
+          // Razorpay asks the customer for an email when it is not prefilled,
+          // which is an extra field in the middle of paying. We always have
+          // one: the account is created by email OTP.
+          email: payerEmail,
         },
         theme: { color: "#E8A020" },
         notes: { internalOrderId: resultOrder._id },
@@ -452,7 +475,9 @@ export const getOrder = async (userId, id) => {
   if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
   const ret = await Return.findOne({ orderId: order._id }).sort({ createdAt: -1 }).lean();
   const refund = ret ? await Refund.findOne({ returnId: ret._id }).sort({ createdAt: -1 }).lean() : null;
-  return orderResponse(order, ret, refund);
+  // Same figure as the tax invoice for this order — see tax.summary.js.
+  const tax = await gstSummarySafe(order.toObject ? order.toObject() : order);
+  return { ...orderResponse(order, ret, refund), tax };
 };
 
 export const cancelOrder = async (userId, id, { reason, notes }) => {

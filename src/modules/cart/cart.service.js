@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { gstSummarySafe } from "../order/tax.summary.js";
 import ApiError from "../../utils/ApiError.js";
 import logger from "../../config/logger.js";
 import Product from "../product/product.model.js";
@@ -92,15 +93,29 @@ const buildSummary = async (lines, appliedCouponCode, userId, state) => {
     lines,
   });
 
+  const total = Math.max(0, subtotal + delivery - discount);
+  // GST already contained in `total` — computed by the same code that prints
+  // the invoice, so the cart, checkout and invoice can never disagree.
+  const tax = await gstSummarySafe({
+    items: lines,
+    discount,
+    delivery,
+    total,
+    // isIntraState reads address.state; the cart knows it only when priced for
+    // a chosen address, otherwise the home-state rate applies.
+    address: { state },
+  });
+
   return {
     subtotal,
     delivery,
     discount,
+    tax,
     appliedCouponCode: coupon,
     // Set only on the response in which a saved coupon stopped qualifying
     // (e.g. the customer lowered a quantity below the coupon's minimum).
     couponNotice: notice,
-    total: Math.max(0, subtotal + delivery - discount),
+    total,
     deliveryBreakdown: shipping,
     currency: "INR",
     estimatedDelivery: "Tomorrow by 8 PM",

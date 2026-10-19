@@ -46,6 +46,15 @@ const envSchema = z.object({
   REVIEWER_EMAIL: z.string().email().default("testing@carnet.com"),
   REVIEWER_OTP: z.string().regex(/^\d{4,8}$/).default("123456"),
 
+  // Branding used by transactional emails. The logo must be a real file at an
+  // absolute https URL — mail clients block data: URIs and inline SVG. Served
+  // by this API from src/public; override if it moves to a CDN or the site.
+  EMAIL_LOGO_URL: z
+    .string()
+    .url()
+    .default("https://carnet-mmm-backend.onrender.com/static/email-logo.png"),
+  PUBLIC_SITE_URL: z.string().url().default("https://carnet-mmm-marketing.vercel.app"),
+
   // Marketing cron. Schedules are evaluated in CRON_TIMEZONE, so "10:00" means
   // 10:00 for the customer regardless of where the container runs.
   CRON_ENABLED: z

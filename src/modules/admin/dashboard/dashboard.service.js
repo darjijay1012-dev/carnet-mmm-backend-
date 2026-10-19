@@ -135,7 +135,7 @@ const orderToCard = (o) => ({
   customerPhone: o.address?.phone ?? "",
   city: o.address?.city ?? "",
   total: o.total,
-  paymentMethod: o.payment?.method === "cod" ? "COD" : PAYMENT_METHOD_FROM_DB(o.payment?.method),
+  paymentMethod: PAYMENT_METHOD_FROM_DB(o.payment?.method, o.payment?.gatewayMethod),
   status: ORDER_STATUS_FROM_DB[o.status] ?? "Placed",
   date: o.placedAt,
   itemCount: o.items?.length ?? 0,

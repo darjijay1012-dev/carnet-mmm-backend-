@@ -43,6 +43,8 @@ export const NOTIFICATION_TYPES = [
   "win_back",
   "birthday",
   "reorder_reminder",
+  // --- added for the admin Inbox: an agent answered a support ticket ---
+  "support_reply",
   "review_request",
   // --- added 2026-09-27: return desk outcomes ---
   "return_rejected",

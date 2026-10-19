@@ -3,7 +3,7 @@ import ApiError from "../../utils/ApiError.js";
 import Order, { Refund } from "../order/order.model.js";
 import Cart from "../cart/cart.model.js";
 import Product from "../product/product.model.js";
-import { verifySignature } from "../../services/razorpay.service.js";
+import { verifySignature, fetchPaymentMethod } from "../../services/razorpay.service.js";
 import logger from "../../config/logger.js";
 import { sendOrderConfirmationEmail } from "../order/orderEmail.js";
 import { autoShip } from "../order/shipping.service.js";
@@ -72,6 +72,20 @@ export const markOrderPaid = async ({ razorpayOrderId, razorpayPaymentId, razorp
 
   if (!order) {
     return { order: await Order.findOne({ "payment.razorpayOrderId": razorpayOrderId }), marked: false };
+  }
+
+  // Record what the customer actually paid with, so the admin can show "Card"
+  // or "UPI" instead of guessing. Best effort and after the fact: the order is
+  // already paid and must not be held up by a label lookup.
+  if (razorpayPaymentId && !order.payment.gatewayMethod) {
+    const gatewayMethod = await fetchPaymentMethod(razorpayPaymentId);
+    if (gatewayMethod) {
+      order.payment.gatewayMethod = gatewayMethod;
+      await Order.updateOne(
+        { _id: order._id },
+        { $set: { "payment.gatewayMethod": gatewayMethod } },
+      );
+    }
   }
 
   // A payment captured after the 30-minute expiry job cancelled the order still

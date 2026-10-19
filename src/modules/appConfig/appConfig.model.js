@@ -22,7 +22,11 @@ const appConfigSchema = new Schema(
     store: {
       name: { type: String, default: "Carnet MMM" },
       address: { type: String, default: "Pinjarwad M.G. Road, Godhra – 389001" },
-      phone: { type: String, default: "+919876543210" },
+      // Keep in step with the app's lib/core/config/support_contact.dart and
+      // carnet_mmm_site/site.config.ts. NOTE: a default only applies to a
+      // document that does not exist yet — run scripts/migrate-support-phone.js
+      // to fix an AppConfig document that already carries the old placeholder.
+      phone: { type: String, default: "+919601313952" },
       hours: { type: String, default: "Mon – Sat · 10 AM – 9 PM" },
       lat: { type: Number, default: 22.7757 },
       lng: { type: Number, default: 73.6196 },

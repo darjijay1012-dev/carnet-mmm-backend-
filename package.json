@@ -1,7 +1,7 @@
 {
   "name": "carnet-backend",
   "version": "1.0.0",
-  "description": "Carnet backend API — Node.js 20 + Express 5 + MongoDB (Mongoose 8)",
+  "description": "Carnet backend API \u2014 Node.js 20 + Express 5 + MongoDB (Mongoose 8)",
   "type": "module",
   "main": "src/server.js",
   "engines": {
@@ -17,7 +17,11 @@
     "seed:admin": "node src/modules/admin/seed.admin.js",
     "migrate:email-auth": "node scripts/migrate-email-auth.js",
     "migrate:payment-settings": "node scripts/migrate-payment-settings.js",
-    "test": "node --test"
+    "migrate:support-phone": "node scripts/migrate-support-phone.js",
+    "test": "node --test",
+    "email:preview": "node scripts/email-preview.js",
+    "fix:store-settings": "node scripts/fix-store-settings.js",
+    "cleanup:qa-data": "node scripts/cleanup-qa-data.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.658.0",

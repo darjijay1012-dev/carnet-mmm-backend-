@@ -1,4 +1,6 @@
 import express from "express";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import helmet from "helmet";
 import cors from "cors";
 import compression from "compression";
@@ -13,6 +15,8 @@ import notFound from "./middlewares/notFound.middleware.js";
 import errorHandler from "./middlewares/error.middleware.js";
 import { defaultUserLimiter } from "./middlewares/rateLimit.middleware.js";
 import apiRoutes from "./routes/index.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const app = express();
 
@@ -74,6 +78,18 @@ app.get("/health", (_req, res) => res.json({ status: "ok", env: env.NODE_ENV, up
 app.get("/", (_req, res) => res.json({ name: "Carnet API", version: "1.0.0" }));
 
 // versioned API
+// Public assets referenced from emails. Mail clients block data: URIs and
+// inline SVG, so the logo has to be a real file at an absolute https URL.
+// Long cache: the file is content-stable and fetched by every mail client.
+app.use(
+  "/static",
+  express.static(path.join(__dirname, "public"), {
+    maxAge: "30d",
+    immutable: true,
+    fallthrough: true,
+  }),
+);
+
 app.use(env.API_PREFIX, defaultUserLimiter, apiRoutes);
 
 // 404 + error

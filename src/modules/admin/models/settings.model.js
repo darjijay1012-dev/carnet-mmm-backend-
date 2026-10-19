@@ -37,8 +37,12 @@ export const DEFAULT_SETTINGS = {
       "Godhra – 389001, Panchmahals, Gujarat, India",
     ],
     authorisedSignatory: "Murtuza Valikarimwala",
-    storeEmail: "support@carnetstore.in",
-    storePhone: "+91 98765 00000",
+    // Real mailbox — also on the website (carnet_mmm_site/site.config.ts) and
+    // in the app (lib/core/config/support_contact.dart). Printed on invoices.
+    storeEmail: "husenistationery87@gmail.com",
+    // Printed on every tax invoice. Keep in step with the app's
+    // lib/core/config/support_contact.dart and carnet_mmm_site/site.config.ts.
+    storePhone: "+91 96013 13952",
     storeAddress: "Godhra, Gujarat",
     // Public website: printed at the foot of every invoice page, and where the
     // policy pages live. Update when a custom domain replaces the Vercel URL.

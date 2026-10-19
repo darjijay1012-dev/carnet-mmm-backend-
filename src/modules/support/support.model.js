@@ -33,11 +33,19 @@ const ticketSchema = new Schema(
       index: true,
     },
     lastMessageAt: { type: Date, default: () => new Date() },
+    /**
+     * Customer messages the admin has not opened yet. Incremented when the
+     * customer writes, cleared when an agent opens or replies to the thread.
+     * Drives the Inbox badge in the admin sidebar.
+     */
+    adminUnreadCount: { type: Number, default: 0 },
+    lastAgentReplyAt: { type: Date, default: null },
   },
   { timestamps: true, versionKey: false },
 );
 
 ticketSchema.index({ userId: 1, createdAt: -1 });
+ticketSchema.index({ status: 1, lastMessageAt: -1 });
 
 export const SupportMessage =
   mongoose.models.SupportMessage || mongoose.model("SupportMessage", ticketMessageSchema);

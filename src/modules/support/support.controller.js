@@ -27,6 +27,8 @@ export const createTicket = asyncHandler(async (req, res) => {
     message: req.body.message,
     attachments: req.body.attachments ?? [],
   });
+  // A new ticket is one thread waiting on us; drives the admin Inbox badge.
+  await SupportTicket.updateOne({ _id: ticket._id }, { $set: { adminUnreadCount: 1 } });
   return created(res, ticketSummary(ticket));
 });
 
@@ -62,6 +64,7 @@ export const reply = asyncHandler(async (req, res) => {
     attachments: req.body.attachments ?? [],
   });
   ticket.lastMessageAt = msg.createdAt;
+  ticket.adminUnreadCount = (ticket.adminUnreadCount ?? 0) + 1;
   if (ticket.status === "resolved" || ticket.status === "closed") ticket.status = "open";
   await ticket.save();
   return created(res, {
@@ -72,12 +75,15 @@ export const reply = asyncHandler(async (req, res) => {
   });
 });
 
+// Contact details for the app's Help & Support screen. Keep in step with the
+// app's lib/core/config/support_contact.dart and carnet_mmm_site/site.config.ts
+// — a support number a customer cannot reach is a Play and Razorpay review risk.
 export const channels = asyncHandler(async (_req, res) => {
   return ok(res, {
-    whatsapp: "+919876543210",
-    phone: "+912672123456",
+    whatsapp: "+919601313952",
+    phone: "+919601313952",
     phoneHours: "10am – 9pm",
-    email: "help@carnet.app",
+    email: "husenistationery87@gmail.com",
     responseSla: "Within 24h",
   });
 });
