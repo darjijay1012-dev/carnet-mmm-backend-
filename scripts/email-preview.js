@@ -58,6 +58,33 @@ const SAMPLES = {
         pincode: "389001",
       },
     }),
+  "order-shipped": () =>
+    T.orderShipped({
+      name: "Demo One", orderNumber: "CN-481920", items: SAMPLE_ITEMS,
+      subtotal: 459, delivery: 40, gst: 68, gstRate: 18, total: 499,
+      trackingUrl: "https://shreemaruti.com/track/SM123456789",
+    }),
+  "order-out-for-delivery": () =>
+    T.orderOutForDelivery({
+      name: "Demo One", orderNumber: "CN-481920", items: SAMPLE_ITEMS,
+      subtotal: 459, delivery: 40, gst: 68, gstRate: 18, total: 499,
+      trackingUrl: "https://shreemaruti.com/track/SM123456789",
+    }),
+  "order-delivered": () =>
+    T.orderDelivered({
+      name: "Demo One", orderNumber: "CN-481920", items: SAMPLE_ITEMS,
+      subtotal: 459, delivery: 40, gst: 68, gstRate: 18, total: 499,
+    }),
+  "order-cancelled": () =>
+    T.orderCancelled({
+      name: "Demo Two", orderNumber: "CN-481921", items: SAMPLE_ITEMS.slice(0, 1),
+      subtotal: 170, delivery: 40, gst: 26, gstRate: 18, total: 210,
+      reason: "Ordered by mistake", refundExpected: true,
+    }),
+  "refund-processed": () =>
+    T.refundProcessed({
+      name: "Demo Two", orderNumber: "CN-481921", amount: 210, method: null,
+    }),
   "support-reply": () =>
     T.supportReply({
       name: "Demo Three",

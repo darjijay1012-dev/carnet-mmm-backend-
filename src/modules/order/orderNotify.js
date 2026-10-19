@@ -1,4 +1,13 @@
 import logger from "../../config/logger.js";
+import {
+  orderCancelled,
+  orderDelivered,
+  orderOutForDelivery,
+  orderShipped,
+  refundProcessed,
+} from "../../services/emailTemplates.js";
+import { sendMail } from "../../services/mail.service.js";
+import { gstSummarySafe } from "./tax.summary.js";
 import User from "../user/user.model.js";
 import Notification from "../notification/notification.model.js";
 import { enqueue } from "../notification/notification.service.js";
@@ -177,6 +186,62 @@ const deliver = async (userId, msg, payload) => {
  * @param {string} [opts.previousStatus]  Skips the message when unchanged, so
  *                                        re-saving the same status is silent.
  */
+
+/**
+ * Status emails, sent alongside the push.
+ *
+ * Strictly best-effort and fire-and-forget: a mail transport being slow or
+ * down must never hold up or fail a status change the admin just made. The
+ * push is the primary channel; this is the one the customer can find later.
+ */
+const ORDER_STATUS_EMAILS = {
+  dispatched: orderShipped,
+  out_for_delivery: orderOutForDelivery,
+  delivered: orderDelivered,
+  cancelled: orderCancelled,
+};
+
+const emailOrderStatus = async (order) => {
+  const build = ORDER_STATUS_EMAILS[order.status];
+  if (!build) return;
+  const user = await User.findById(order.userId).select("email name").lean();
+  if (!user?.email) return;
+
+  const tax = await gstSummarySafe(order.toObject ? order.toObject() : order);
+  await sendMail({
+    to: user.email,
+    ...build({
+      name: (order.address?.name || user.name || "").split(" ")[0],
+      orderNumber: order.orderNumber,
+      items: order.items ?? [],
+      subtotal: order.subtotal,
+      delivery: order.delivery,
+      discount: order.discount,
+      couponCode: order.couponCode,
+      gst: tax.amount || undefined,
+      gstRate: tax.rate ?? undefined,
+      total: order.total,
+      trackingUrl: order.trackingUrl ?? null,
+      reason: order.cancelReason ?? null,
+      refundExpected: order.payment?.status === "paid",
+    }),
+  });
+};
+
+const emailRefund = async (order, extra) => {
+  const user = await User.findById(order.userId).select("email name").lean();
+  if (!user?.email) return;
+  await sendMail({
+    to: user.email,
+    ...refundProcessed({
+      name: (order.address?.name || user.name || "").split(" ")[0],
+      orderNumber: order.orderNumber,
+      amount: extra.amount ?? order.total,
+      method: order.payment?.method === "cod" ? "your bank account" : null,
+    }),
+  });
+};
+
 export const notifyOrderStatus = async (order, { previousStatus } = {}) => {
   try {
     if (!order?.userId) return;
@@ -194,6 +259,12 @@ export const notifyOrderStatus = async (order, { previousStatus } = {}) => {
         tintKey: spec.tintKey,
       },
       { orderId: order._id, orderNumber: order.orderNumber, status: order.status },
+    );
+    emailOrderStatus(order).catch((err) =>
+      logger.error(
+        { err, orderId: order._id, status: order.status },
+        "order status email failed",
+      ),
     );
   } catch (err) {
     logger.error({ err, orderId: order?._id, status: order?.status }, "order status notification failed");
@@ -224,6 +295,11 @@ export const notifyReturnStatus = async (ret, order, extra = {}) => {
       },
       { orderId: order._id, returnId: ret._id, status: ret.status, ...extra },
     );
+    if ((extra.event ?? ret.status) === "refunded") {
+      emailRefund(order, extra).catch((err) =>
+        logger.error({ err, returnId: ret._id }, "refund email failed"),
+      );
+    }
   } catch (err) {
     logger.error({ err, returnId: ret?._id, status: ret?.status }, "return status notification failed");
   }

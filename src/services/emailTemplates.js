@@ -191,6 +191,118 @@ export const orderConfirmation = ({
   };
 };
 
+/* ── Order status ────────────────────────────────────────────────────── */
+
+/**
+ * One builder for every post-confirmation status email. They differ only in
+ * heading, lead sentence and what extra detail is worth showing, so keeping
+ * them in one shape stops them drifting apart as copy is edited.
+ */
+const orderStatusMail = ({
+  heading,
+  lead,
+  name,
+  orderNumber,
+  items = [],
+  subtotal,
+  delivery,
+  discount,
+  couponCode,
+  gst,
+  gstRate,
+  total,
+  extraHtml = "",
+  extraText = [],
+  preheader,
+}) => ({
+  subject: `${heading} — order ${orderNumber}`,
+  text: textBody(
+    [
+      hi(name),
+      ``,
+      lead,
+      ``,
+      ...items.map((i) => `  ${i.name} × ${i.qty ?? 1}`),
+      ``,
+      total != null ? `Order total: ${inr(total)}` : "",
+      ...extraText,
+    ].filter((l) => l !== ""),
+  ),
+  html: layout(
+    heading,
+    `${p(hi(name))}
+     ${p(lead)}
+     ${orderTable({ items, subtotal, delivery, discount, couponCode, gst, gstRate, total })}
+     ${extraHtml}`,
+    { preheader: preheader ?? `${heading} · ${orderNumber}` },
+  ),
+});
+
+export const orderShipped = (o) =>
+  orderStatusMail({
+    ...o,
+    heading: "Your order has shipped",
+    lead: `Order <strong style="color:${NAVY};">${esc(o.orderNumber)}</strong> has left our counter and is on its way to you.`,
+    extraHtml: o.trackingUrl ? button("Track your order", o.trackingUrl) : "",
+    extraText: o.trackingUrl ? [``, `Track it: ${o.trackingUrl}`] : [],
+  });
+
+export const orderOutForDelivery = (o) =>
+  orderStatusMail({
+    ...o,
+    heading: "Out for delivery today",
+    lead: `Order <strong style="color:${NAVY};">${esc(o.orderNumber)}</strong> is out for delivery and should reach you today.`,
+    extraHtml: o.trackingUrl ? button("Track your order", o.trackingUrl) : "",
+    extraText: o.trackingUrl ? [``, `Track it: ${o.trackingUrl}`] : [],
+  });
+
+export const orderDelivered = (o) =>
+  orderStatusMail({
+    ...o,
+    heading: "Delivered",
+    lead: `Order <strong style="color:${NAVY};">${esc(o.orderNumber)}</strong> has been delivered. We hope it is all as expected.`,
+    extraHtml: subtle(
+      `Something not right? Reply from Help &amp; Support in the app and we'll sort it out.`,
+    ),
+    extraText: [``, `Something not right? Write to us from Help & Support in the app.`],
+  });
+
+export const orderCancelled = (o) =>
+  orderStatusMail({
+    ...o,
+    heading: "Your order was cancelled",
+    lead: `Order <strong style="color:${NAVY};">${esc(o.orderNumber)}</strong> has been cancelled${o.reason ? ` — ${esc(o.reason)}` : ""}.`,
+    extraHtml: subtle(
+      o.refundExpected
+        ? "Any amount you paid is being refunded to the original payment method. Banks usually take 5–7 working days to show it."
+        : "Nothing has been charged for this order.",
+    ),
+    extraText: [
+      ``,
+      o.refundExpected
+        ? "Any amount you paid is being refunded to the original payment method (5–7 working days)."
+        : "Nothing has been charged for this order.",
+    ],
+  });
+
+export const refundProcessed = ({ name, orderNumber, amount, method }) => ({
+  subject: `Refund sent for order ${orderNumber}`,
+  text: textBody([
+    hi(name),
+    ``,
+    `We've sent a refund of ${inr(amount)} for order ${orderNumber}.`,
+    ``,
+    `It goes back to ${method ?? "the original payment method"}. Banks usually take 5–7 working days to show it.`,
+  ]),
+  html: layout(
+    "Your refund is on its way",
+    `${p(hi(name))}
+     ${p(`We've sent a refund of <strong style="color:${NAVY};">${inr(amount)}</strong> for order <strong style="color:${NAVY};">${esc(orderNumber)}</strong>.`)}
+     ${subtle(`It goes back to ${esc(method ?? "the original payment method")}. Banks usually take 5–7 working days to show it.`)}`,
+    { preheader: `${inr(amount)} refunded for ${orderNumber}` },
+  ),
+});
+
 /* ── Support ─────────────────────────────────────────────────────────── */
 
 export const supportReply = ({ name, subject, message, ticketId }) => ({
