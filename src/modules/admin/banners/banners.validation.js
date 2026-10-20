@@ -17,13 +17,16 @@ export const createSchema = z.object({
   title: z.string().trim().min(1),
   subtitle: z.string().trim().max(200).optional().nullable(),
   tag: z.string().trim().max(40).optional().nullable(),
-  imageUrl: z.string().url(),
+  // Optional — a banner with no image shows as a text hero in the app.
+  imageUrl: z.string().url().optional().nullable(),
   ctaText: z.string().trim().max(40).optional().nullable(),
   // A deep link or in-app path ("/products/123"), so not a strict URL.
   ctaUrl: z.string().trim().max(500).optional().nullable(),
   placement,
   theme: z.string().trim().max(40).optional().nullable(),
   active: z.boolean().optional().default(true),
+  // The evergreen banner for this slot: shown only while no campaign is live.
+  isDefault: z.boolean().optional().default(false),
   sortOrder: z.number().int().optional().default(0),
   startsAt: z.string().optional().nullable(),
   expiresAt: z.string().optional().nullable(),

@@ -19,13 +19,20 @@ const bannerSchema = new Schema(
     title: { type: String, required: true },
     subtitle: { type: String, default: null },
     tag: { type: String, default: null },
-    imageUrl: { type: String, required: true },
+    // Optional: a banner with no image is rendered by the app as a text hero
+    // (tag / title / subtitle / CTA) over its built-in artwork, which is how
+    // the evergreen default banner is expressed.
+    imageUrl: { type: String, default: null },
     // The admin panel's "CTA Text" — the label on the banner's button.
     ctaText: { type: String, default: null },
     deepLink: { type: String, default: null },
     theme: { type: String, default: null },
     sortOrder: { type: Number, default: 0 },
     isActive: { type: Boolean, default: true },
+    // The evergreen banner that holds the hero slot whenever no campaign is
+    // running. A scheduled campaign hides it for as long as it is live, and it
+    // comes back by itself when the campaign ends.
+    isDefault: { type: Boolean, default: false, index: true },
     startsAt: { type: Date, default: () => new Date() },
     endsAt: { type: Date, default: null },
     // Admin deletes are soft, so every public query filters on this.
