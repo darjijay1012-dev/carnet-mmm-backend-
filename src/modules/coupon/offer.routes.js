@@ -15,7 +15,10 @@ router.get(
         placement: "offers",
         isActive: true,
         deletedAt: null,
-        $or: [{ endsAt: null }, { endsAt: { $gt: now } }],
+        $and: [
+          { $or: [{ startsAt: null }, { startsAt: { $lte: now } }] },
+          { $or: [{ endsAt: null }, { endsAt: { $gt: now } }] },
+        ],
       })
         .sort({ sortOrder: 1, createdAt: -1 })
         .lean(),

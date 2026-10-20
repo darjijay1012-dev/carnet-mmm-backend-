@@ -20,6 +20,7 @@ const toAdmin = (b) => ({
   placement: b.placement,
   theme: b.theme ?? null,
   active: b.isActive,
+  isDefault: b.isDefault ?? false,
   sortOrder: b.sortOrder ?? 0,
   startsAt: b.startsAt ?? null,
   expiresAt: b.endsAt ?? null,
@@ -37,7 +38,17 @@ const parseDate = (value) => {
 /** Admin field names → stored field names. Only keys present in `body` move. */
 const toDoc = (body) => {
   const doc = {};
-  for (const key of ["title", "subtitle", "tag", "imageUrl", "ctaText", "placement", "theme", "sortOrder"]) {
+  for (const key of [
+    "title",
+    "subtitle",
+    "tag",
+    "imageUrl",
+    "ctaText",
+    "placement",
+    "theme",
+    "sortOrder",
+    "isDefault",
+  ]) {
     if (body[key] !== undefined) doc[key] = body[key];
   }
   if (body.ctaUrl !== undefined) doc.deepLink = body.ctaUrl || null;
