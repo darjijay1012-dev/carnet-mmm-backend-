@@ -1,21 +1,32 @@
 import { z } from "zod";
+import { BANNER_PLACEMENTS } from "../../coupon/offer.model.js";
+
+// Where a banner is shown. These are the placements the storefront actually
+// reads: `home_hero` and `home_promo` on the home screen, `offers` on the
+// Offers page. Keep in step with the admin panel's BannerPlacement union.
+const placement = z.enum(BANNER_PLACEMENTS);
 
 export const listSchema = z
   .object({
-    position: z.enum(["All", "Home Hero", "Category", "Offers"]).optional(),
+    placement: z.union([placement, z.literal("All")]).optional(),
     active: z.coerce.boolean().optional(),
   })
   .passthrough();
 
 export const createSchema = z.object({
   title: z.string().trim().min(1),
+  subtitle: z.string().trim().max(200).optional().nullable(),
+  tag: z.string().trim().max(40).optional().nullable(),
   imageUrl: z.string().url(),
-  position: z.enum(["Home Hero", "Category", "Offers"]),
-  startDate: z.string(),
-  endDate: z.string(),
+  ctaText: z.string().trim().max(40).optional().nullable(),
+  // A deep link or in-app path ("/products/123"), so not a strict URL.
+  ctaUrl: z.string().trim().max(500).optional().nullable(),
+  placement,
+  theme: z.string().trim().max(40).optional().nullable(),
   active: z.boolean().optional().default(true),
   sortOrder: z.number().int().optional().default(0),
-  deepLink: z.string().optional(),
+  startsAt: z.string().optional().nullable(),
+  expiresAt: z.string().optional().nullable(),
 });
 
 export const updateSchema = createSchema.partial();

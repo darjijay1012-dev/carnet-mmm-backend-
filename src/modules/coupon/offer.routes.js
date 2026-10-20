@@ -14,6 +14,7 @@ router.get(
       Banner.find({
         placement: "offers",
         isActive: true,
+        deletedAt: null,
         $or: [{ endsAt: null }, { endsAt: { $gt: now } }],
       })
         .sort({ sortOrder: 1, createdAt: -1 })
@@ -27,6 +28,7 @@ router.get(
       banners: banners.map((b) => ({
         id: b._id,
         imageUrl: b.imageUrl,
+        ctaText: b.ctaText,
         deepLink: b.deepLink,
         title: b.title,
       })),
