@@ -12,6 +12,7 @@ const mapBanner = (b) => ({
   subtitle: b.subtitle,
   tag: b.tag,
   imageUrl: b.imageUrl,
+  ctaText: b.ctaText,
   deepLink: b.deepLink,
   theme: b.theme,
 });
@@ -23,6 +24,7 @@ router.get(
     // sanitizeFilter wraps the inner `{ $gt }` in `$eq` (CastError); mark trusted.
     const active = {
       isActive: true,
+      deletedAt: null,
       $or: [{ endsAt: null }, { endsAt: mongoose.trusted({ $gt: now }) }],
     };
     const [hero, promo] = await Promise.all([

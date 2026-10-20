@@ -25,10 +25,32 @@ const VALID_PURPOSES = new Set([
   "avatar",
 ]);
 
+// Older admin builds (and hand-rolled callers) send a `folder` name instead of
+// a purpose. Map the folder names we ever shipped onto their purpose so an
+// upload from one of those clients is not rejected as a VALIDATION_ERROR.
+const FOLDER_ALIASES = {
+  products: "product-image",
+  "product-images": "product-image",
+  banners: "banner",
+  categories: "category-icon",
+  "category-icons": "category-icon",
+  notifications: "notification-image",
+  reviews: "review-attachment",
+  returns: "return-proof",
+  avatars: "avatar",
+};
+
+export const normalizePurpose = (raw) => {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (VALID_PURPOSES.has(value)) return value;
+  return FOLDER_ALIASES[value] ?? value;
+};
+
 const extFor = (mime) => ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" })[mime] ?? "bin";
 
-export const upload = async ({ file, purpose }, req) => {
+export const upload = async ({ file, purpose: rawPurpose }, req) => {
   if (!file?.buffer) throw ApiError.badRequest("VALIDATION_ERROR", "file is required", { field: "file" });
+  const purpose = normalizePurpose(rawPurpose);
   if (!VALID_PURPOSES.has(purpose)) {
     throw ApiError.badRequest("VALIDATION_ERROR", `purpose must be one of ${[...VALID_PURPOSES].join(", ")}`, {
       field: "purpose",

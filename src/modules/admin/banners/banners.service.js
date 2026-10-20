@@ -1,33 +1,62 @@
-import Banner from "../models/banner.model.js";
+import Banner from "../../coupon/offer.model.js";
 import ApiError from "../../../utils/ApiError.js";
 import { writeAudit } from "../models/auditLog.model.js";
 
+/**
+ * Banners live in one collection, written here and read by the storefront
+ * (`appConfig/home.routes.js` and `coupon/offer.routes.js`). The stored names
+ * are the storefront's — `isActive`, `deepLink`, `endsAt` — while the admin
+ * panel speaks `active`, `ctaUrl`, `expiresAt`; the two mappers below are the
+ * only place that translation happens.
+ */
 const toAdmin = (b) => ({
   id: b._id,
   title: b.title,
+  subtitle: b.subtitle ?? null,
+  tag: b.tag ?? null,
   imageUrl: b.imageUrl,
-  position: b.position,
-  startDate: b.startDate,
-  endDate: b.endDate,
-  active: b.active,
-  sortOrder: b.sortOrder,
-  deepLink: b.deepLink,
+  ctaText: b.ctaText ?? null,
+  ctaUrl: b.deepLink ?? null,
+  placement: b.placement,
+  theme: b.theme ?? null,
+  active: b.isActive,
+  sortOrder: b.sortOrder ?? 0,
+  startsAt: b.startsAt ?? null,
+  expiresAt: b.endsAt ?? null,
 });
+
+const parseDate = (value) => {
+  if (value === null || value === undefined || value === "") return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) {
+    throw ApiError.badRequest("VALIDATION_ERROR", "Date must be a valid date", { field: "startsAt/expiresAt" });
+  }
+  return d;
+};
+
+/** Admin field names → stored field names. Only keys present in `body` move. */
+const toDoc = (body) => {
+  const doc = {};
+  for (const key of ["title", "subtitle", "tag", "imageUrl", "ctaText", "placement", "theme", "sortOrder"]) {
+    if (body[key] !== undefined) doc[key] = body[key];
+  }
+  if (body.ctaUrl !== undefined) doc.deepLink = body.ctaUrl || null;
+  if (body.active !== undefined) doc.isActive = body.active;
+  if (body.startsAt !== undefined) doc.startsAt = parseDate(body.startsAt) ?? new Date();
+  if (body.expiresAt !== undefined) doc.endsAt = parseDate(body.expiresAt);
+  return doc;
+};
 
 export const list = async (q) => {
   const filter = { deletedAt: null };
-  if (q.position && q.position !== "All") filter.position = q.position;
-  if (q.active !== undefined) filter.active = q.active;
+  if (q.placement && q.placement !== "All") filter.placement = q.placement;
+  if (q.active !== undefined) filter.isActive = q.active;
   const docs = await Banner.find(filter).sort({ sortOrder: 1, createdAt: -1 }).lean();
   return docs.map(toAdmin);
 };
 
 export const create = async (body, req) => {
-  const doc = await Banner.create({
-    ...body,
-    startDate: new Date(body.startDate),
-    endDate: new Date(body.endDate),
-  });
+  const doc = await Banner.create(toDoc(body));
   await writeAudit({ req, action: "banner.create", resource: "banner", resourceId: doc._id, after: body });
   return toAdmin(doc.toObject());
 };
@@ -35,14 +64,7 @@ export const create = async (body, req) => {
 export const update = async (id, body, req) => {
   const doc = await Banner.findOne({ _id: id, deletedAt: null });
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Banner not found");
-  if (body.title !== undefined) doc.title = body.title;
-  if (body.imageUrl !== undefined) doc.imageUrl = body.imageUrl;
-  if (body.position !== undefined) doc.position = body.position;
-  if (body.startDate !== undefined) doc.startDate = new Date(body.startDate);
-  if (body.endDate !== undefined) doc.endDate = new Date(body.endDate);
-  if (body.active !== undefined) doc.active = body.active;
-  if (body.sortOrder !== undefined) doc.sortOrder = body.sortOrder;
-  if (body.deepLink !== undefined) doc.deepLink = body.deepLink;
+  Object.assign(doc, toDoc(body));
   await doc.save();
   await writeAudit({ req, action: "banner.update", resource: "banner", resourceId: id, after: body });
   return toAdmin(doc.toObject());
@@ -52,6 +74,9 @@ export const remove = async (id, req) => {
   const doc = await Banner.findOne({ _id: id, deletedAt: null });
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Banner not found");
   doc.deletedAt = new Date();
+  // A deleted banner must not keep showing on the storefront if the soft-delete
+  // filter is ever missed somewhere.
+  doc.isActive = false;
   await doc.save();
   await writeAudit({ req, action: "banner.delete", resource: "banner", resourceId: id });
   return { deleted: true };
@@ -60,7 +85,7 @@ export const remove = async (id, req) => {
 export const toggle = async (id, { active }, req) => {
   const doc = await Banner.findOne({ _id: id, deletedAt: null });
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Banner not found");
-  doc.active = active;
+  doc.isActive = active;
   await doc.save();
   await writeAudit({ req, action: "banner.toggle", resource: "banner", resourceId: id, after: { active } });
   return toAdmin(doc.toObject());

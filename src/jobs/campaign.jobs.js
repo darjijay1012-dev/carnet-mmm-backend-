@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import Banner from "../modules/admin/models/banner.model.js";
+import Banner from "../modules/coupon/offer.model.js";
 import User from "../modules/user/user.model.js";
 import { sendCampaignPush } from "../services/pushPolicy.service.js";
 
@@ -28,14 +28,14 @@ export const flashSaleAlert = {
     const since = new Date(now.getTime() - windowMinutes * 60 * 1000);
 
     const live = await Banner.find({
-      active: true,
+      isActive: true,
       deletedAt: null,
-      position: "Offers",
+      placement: "offers",
       // Started within the last window and not yet finished. The dedupe ledger
       // is what actually guarantees one push per banner; this filter just keeps
-      // the query small.
-      startDate: t({ $gte: since, $lte: now }),
-      endDate: t({ $gt: now }),
+      // the query small. An open-ended banner has no end date.
+      startsAt: t({ $gte: since, $lte: now }),
+      $or: [{ endsAt: null }, { endsAt: t({ $gt: now }) }],
     })
       .limit(10)
       .lean();
