@@ -68,6 +68,9 @@ const paymentSchema = new Schema(
     razorpayOrderId: { type: String, default: null },
     razorpayPaymentId: { type: String, default: null },
     razorpaySignature: { type: String, default: null },
+    // Which Razorpay key pair took this payment: null/"live" = the primary keys,
+    // "test" = RAZORPAY_TEST_* (admin Test Mode). Refunds must go to the same.
+    gatewayMode: { type: String, enum: ["live", "test", null], default: null },
     paidAt: { type: Date, default: null },
     refundedAt: { type: Date, default: null },
   },
@@ -96,6 +99,13 @@ const refundSchema = new Schema(
     reason: { type: String, default: null },
     processedAt: { type: Date, default: null },
     failureReason: { type: String, default: null },
+    // The bank's reference for a processed Razorpay refund (acquirer_data.rrn
+    // for UPI, .arn for cards). The customer quotes it to their bank if the
+    // money has not shown up after 5–7 working days. Often only known some
+    // time after "processed", so the hourly refund check keeps filling it in.
+    bankReference: { type: String, default: null },
+    // Last time this refund was checked against Razorpay (webhook or cron).
+    statusCheckedAt: { type: Date, default: null },
   },
   { timestamps: true, versionKey: false },
 );
@@ -178,10 +188,7 @@ const addressSnapshotSchema = new Schema(
     country: { type: String, default: "IN" },
     latitude: Number,
     longitude: Number,
-    // B2B buyer GSTIN. Nothing populates this yet — checkout does not capture it.
-    // It exists now because invoices are immutable under GST: any invoice issued
-    // before capture ships would permanently lack it, blocking input tax credit
-    // for that buyer and requiring a credit note plus re-issue to correct.
+    businessName: { type: String, default: null },
     gstin: { type: String, default: null },
   },
   { _id: false },
@@ -192,6 +199,25 @@ const orderSchema = new Schema(
     _id: { type: String, default: newOrderId },
     orderNumber: { type: String, required: true, unique: true, index: true, default: newOrderNumber },
     userId: { type: String, required: true, index: true },
+    // Placed from admin Test Mode (only test products). Never shipped through
+    // Shiprocket and left out of revenue/analytics figures.
+    isTest: { type: Boolean, default: false, index: true },
+    orderType: { type: String, enum: ["regular", "bulk"], default: "regular", index: true },
+    bulk: {
+      type: new Schema({
+        qty: Number,
+        tierMinQty: Number,
+        discountPct: Number,
+        unitPriceBefore: Number,
+        unitPriceAfter: Number,
+        gstin: String,
+        businessName: String,
+        chargeableWeightKg: Number,
+      }, { _id: false }),
+      default: null,
+    },
+    // Used to match a retried checkout to the original address.
+    bulkAddressId: String,
     status: {
       type: String,
       enum: [
@@ -220,6 +246,8 @@ const orderSchema = new Schema(
           zone: String,
           weightKg: Number,
           chargeableWeightKg: Number,
+          billableWeightKg: Number,
+          packagingAllowancePct: Number,
           ratePerKg: Number,
           freeDelivery: Boolean,
         },

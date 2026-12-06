@@ -1,16 +1,12 @@
 import ApiError from "../../utils/ApiError.js";
 import { withOptionalTransaction } from "../../utils/tx.js";
 import { reverseGeocode as reverseGeocodeRemote } from "../../services/geocode.service.js";
-import { lookupPincode } from "../../services/pincode.service.js";
+import { lookupPincodeDetailed } from "../../services/pincode.service.js";
 import Address from "./address.model.js";
 
-const estimateDelivery = (_pincode) => ({
-  minHours: 6,
-  maxHours: 36,
-  label: "Delivers Tomorrow",
-});
-
-const decorate = (addr) => ({ ...addr, estimatedDelivery: estimateDelivery(addr.pincode) });
+// Addresses used to carry a hardcoded "Delivers Tomorrow" estimate for every
+// pincode. Delivery dates are now set per order by the admin, so none here.
+const decorate = (addr) => addr;
 
 export const listAddresses = async (userId) => {
   const docs = await Address.find({ userId, isDeleted: false })
@@ -78,10 +74,16 @@ export const reverseGeocode = async ({ lat, lng }) => {
 };
 
 export const checkServiceability = async (pincode) => {
-  const lookup = await lookupPincode(pincode);
-  if (!lookup) {
+  const result = await lookupPincodeDetailed(pincode);
+  if (result.status === "unavailable") {
+    // India Post didn't answer: don't turn the customer away over our lookup.
+    // No city/state is filled; they type them, and `verified` says so.
+    return { serviceable: true, verified: false, city: null, state: null, deliveryDays: null, codAvailable: true };
+  }
+  if (result.status === "not_found") {
     return { serviceable: false, deliveryDays: null, codAvailable: false };
   }
+  const lookup = result.locality;
   return {
     serviceable: true,
     city: lookup.city,

@@ -19,7 +19,7 @@
     "migrate:email-auth": "node scripts/migrate-email-auth.js",
     "migrate:payment-settings": "node scripts/migrate-payment-settings.js",
     "migrate:support-phone": "node scripts/migrate-support-phone.js",
-    "test": "node --test",
+    "test": "node --import ./scripts/test-env.mjs --test --experimental-test-module-mocks",
     "email:preview": "node scripts/email-preview.js",
     "fix:store-settings": "node scripts/fix-store-settings.js",
     "cleanup:qa-data": "node scripts/cleanup-qa-data.js"

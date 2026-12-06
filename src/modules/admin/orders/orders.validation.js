@@ -6,6 +6,7 @@ export const listOrdersSchema = z
   .object({
     status: z.union([z.enum(ADMIN_ORDER_STATUSES), z.literal("All")]).optional(),
     search: z.string().trim().optional(),
+    type: z.enum(["regular", "bulk"]).optional(),
     dateFrom: z.string().datetime().optional().or(z.string().date().optional()),
     dateTo: z.string().datetime().optional().or(z.string().date().optional()),
     paymentMethod: z.enum(["UPI", "Card", "COD", "Wallet", "All"]).optional(),
@@ -24,6 +25,14 @@ export const updateStatusSchema = z.object({
   courier: z.enum(COURIER_KEYS).optional(),
   agent: z.string().trim().optional(),
   note: z.string().trim().optional(),
+  // Expected delivery date the customer sees in the app (YYYY-MM-DD, from the
+  // admin's date picker). The app shows no delivery date until this is set.
+  eta: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
+    .refine((v) => !Number.isNaN(Date.parse(v)), "Invalid date")
+    .optional(),
 });
 
 export const internalNoteSchema = z.object({
@@ -36,6 +45,7 @@ export const cancelOrderSchema = z.object({
 });
 
 export const exportSchema = z.object({
+  type: z.enum(["regular", "bulk"]).optional(),
   status: z.union([z.enum(ADMIN_ORDER_STATUSES), z.literal("All")]).optional(),
   dateFrom: z.string().optional(),
   dateTo: z.string().optional(),

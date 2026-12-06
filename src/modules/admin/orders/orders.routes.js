@@ -35,5 +35,6 @@ router.post(
 );
 router.post("/:id/shipment", requirePerms("orders:write"), validate({ body: shipmentActionSchema }), ctl.shipmentAction);
 router.post("/:id/cancel", requirePerms("orders:write"), validate({ body: cancelOrderSchema }), ctl.cancel);
+router.post("/:id/retry-refund", requirePerms("orders:write"), ctl.retryRefund);
 
 export default router;

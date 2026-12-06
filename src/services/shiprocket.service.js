@@ -165,6 +165,8 @@ const buildAdhocPayload = (order, shipping, customerEmail) => {
   const addr = order.address ?? {};
   const { first, last } = splitName(addr.name);
   const isCod = order.payment?.method === "cod";
+  const weights = order.deliveryBreakdown;
+  const parcelWeight = order.orderType === "bulk" ? weights?.billableWeightKg : weights?.weightKg;
 
   return {
     order_id: order.orderNumber ?? String(order._id),
@@ -200,7 +202,7 @@ const buildAdhocPayload = (order, shipping, customerEmail) => {
     height: shipping.parcelHeightCm,
     // The order's own weight (product weights × qty); the default parcel for
     // orders placed before weights were recorded.
-    weight: order.deliveryBreakdown?.weightKg > 0 ? order.deliveryBreakdown.weightKg : shipping.parcelWeightKg,
+    weight: parcelWeight > 0 ? parcelWeight : shipping.parcelWeightKg,
   };
 };
 

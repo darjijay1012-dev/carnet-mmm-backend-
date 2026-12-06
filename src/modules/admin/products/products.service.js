@@ -60,7 +60,9 @@ export const list = async (q) => {
     { createdAt: -1 },
   );
 
-  const filter = {};
+  // Test Mode products are managed from the Test Mode panel only: listing them
+  // here would let someone set a ₹10 test item Active for every customer.
+  const filter = { isTest: { $ne: true } };
   if (q.category && q.category !== "All") {
     // Accept category name or id
     const c = await Category.findOne({ $or: [{ _id: q.category }, { name: q.category }, { slug: q.category }] }).lean();
@@ -162,6 +164,9 @@ export const create = async (body, req) => {
 export const update = async (id, body, req) => {
   const existing = await Product.findById(id);
   if (!existing) throw ApiError.notFound("NOT_FOUND", "Product not found");
+  if (existing.isTest && body.status === "Active") {
+    throw ApiError.badRequest("TEST_PRODUCT", "Test Mode products can't be made visible to customers.");
+  }
   const patch = {};
   if (body.name !== undefined) patch.name = body.name;
   if (body.brand !== undefined) patch.brand = body.brand;
@@ -233,7 +238,10 @@ export const bulkPatch = async ({ ids, patch }, req) => {
     dbPatch.isNew = patch.newArrival;
   }
   if (patch.status !== undefined) dbPatch.isActive = patch.status === "Active";
-  const result = await Product.updateMany({ _id: mongoose.trusted({ $in: ids }) }, { $set: dbPatch });
+  const result = await Product.updateMany(
+    { _id: mongoose.trusted({ $in: ids }), isTest: mongoose.trusted({ $ne: true }) },
+    { $set: dbPatch },
+  );
   await writeAudit({ req, action: "product.bulk", resource: "product", meta: { ids, patch } });
   return { matched: result.matchedCount, modified: result.modifiedCount };
 };

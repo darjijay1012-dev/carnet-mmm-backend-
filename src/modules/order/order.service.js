@@ -11,12 +11,21 @@ import Cart from "../cart/cart.model.js";
 import { couponContext, hydrateCart, getOrCreateCart, resolveCartCoupon } from "../cart/cart.service.js";
 import { evaluateCoupon, releaseCouponUsage } from "../coupon/coupon.service.js";
 import { CouponUsage } from "../coupon/coupon.model.js";
-import { createOrder as createRzpOrder } from "../../services/razorpay.service.js";
+import { createOrder as createRzpOrder, keyIdFor } from "../../services/razorpay.service.js";
+import { buyableFilter, classifyCart, gatewayForTestOrder } from "../testMode/testMode.service.js";
 import { resolvePaymentPolicy } from "../admin/settings/paymentPolicy.js";
 import { deliveryFor, getStoreSettings, lineWeightKg } from "../admin/settings/storeSettings.js";
 import { sendOrderConfirmationEmail } from "./orderEmail.js";
 import Order, { Refund, Return } from "./order.model.js";
-import { isReturnActive, returnLabel, returnSummary } from "./returns.controller.js";
+import {
+  canRequestReturn,
+  isReturnActive,
+  returnLabel,
+  returnSummary,
+  returnWindowEndsAt,
+} from "./returns.controller.js";
+import { customerRefundView } from "./refundView.js";
+import { notifyOrderPlaced, notifyOrderStatus } from "./orderNotify.js";
 import { invoiceBlockReason } from "./invoice.service.js";
 import { courierLabel, trackingUrl } from "../../services/couriers.js";
 import { autoShip, cancelShipment } from "./shipping.service.js";
@@ -78,18 +87,34 @@ const snapshotAddress = (addr) => ({
   longitude: addr.longitude,
 });
 
-const orderListItem = (o) => ({
+/** Contract C: server-computed so the app never offers an action the API refuses. */
+const canCancelOrder = (o) => CANCELLABLE.includes(o.status);
+
+/**
+ * `ret` is the order's latest return (any status) and `refund` its latest
+ * refund (cancellation or return); both optional.
+ */
+const orderListItem = (o, ret = null, refund = null) => ({
   id: o._id,
   orderNumber: o.orderNumber,
+  orderType: o.orderType ?? "regular",
+  bulk: o.bulk ?? null,
   thumbnail: o.items.slice(0, 4).map((i) => i.thumbnail).filter(Boolean),
   items: o.items.length,
   total: o.total,
   status: o.status,
-  statusLabel: STATUS_LABELS[o.status] ?? o.status,
+  // A "returned" order reads as its return's stage ("Return Requested",
+  // "Refund Processed"…) rather than a flat "Returned" from the moment the
+  // customer only asked for one.
+  statusLabel:
+    (o.status === "returned" && ret && returnLabel(ret)) || (STATUS_LABELS[o.status] ?? o.status),
   paymentMethod: o.payment.method,
   placedAt: o.placedAt,
   expectedDelivery: o.expectedDeliveryAt,
   active: ACTIVE_STATUSES.includes(o.status),
+  canCancel: canCancelOrder(o),
+  canReturn: canRequestReturn(o, ret),
+  refund: customerRefundView(refund),
 });
 
 /**
@@ -118,9 +143,16 @@ export const customerTracking = (o, ret) => {
   };
 };
 
-const orderResponse = (o, ret = null, refund = null) => ({
+/**
+ * Customer order view. `ret` = latest return, `refund` = that return's latest
+ * refund (shown inside returnRequest), `latestRefund` = the order's latest
+ * refund of any kind (Contract C `refund`).
+ */
+const orderResponse = (o, ret = null, refund = null, latestRefund = null) => ({
   id: o._id,
   orderNumber: o.orderNumber,
+  orderType: o.orderType ?? "regular",
+  bulk: o.bulk ?? null,
   status: o.status,
   // A returned order reads as its return's progress ("Refund Initiated"),
   // which is what the customer actually wants to know.
@@ -154,7 +186,22 @@ const orderResponse = (o, ret = null, refund = null) => ({
   returnRequest: returnSummary(ret, refund),
   placedAt: o.placedAt,
   expectedDelivery: o.expectedDeliveryAt,
+  canCancel: canCancelOrder(o),
+  canReturn: canRequestReturn(o, ret),
+  returnWindowEndsAt: returnWindowEndsAt(o),
+  refund: customerRefundView(latestRefund),
 });
+
+/** Latest refund (cancellation or return) on an order, or null. */
+const latestOrderRefund = (orderId) => Refund.findOne({ orderId }).sort({ createdAt: -1 }).lean();
+
+/** Razorpay wants the contact with its country code; the address keeps 10 digits. */
+const razorpayContact = (phone) => {
+  const digits = String(phone ?? "").replace(/\D/g, "");
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 12 && digits.startsWith("91")) return `+${digits}`;
+  return phone ?? null;
+};
 
 export const quote = async (userId, { addressId, couponCode }) => {
   const [address, cartDoc] = await Promise.all([
@@ -223,7 +270,7 @@ export const quote = async (userId, { addressId, couponCode }) => {
     onlineAvailable: policy.onlineAvailable,
     onlineUnavailableReason: policy.onlineUnavailableReason,
     paymentMode: policy.mode,
-    estimatedDelivery: "Tomorrow by 8 PM",
+    // No hardcoded "Tomorrow by 8 PM": the admin sets each order's ETA.
     paymentMethods: policy.methods,
   };
 };
@@ -256,6 +303,10 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
     throw new ApiError(503, "MAINTENANCE", general.maintenanceMessage || "The store is under maintenance. Please try again shortly.");
   }
 
+  const visible = await buyableFilter(userId);
+  let isTestOrder = false;
+  let gateway = "primary";
+
   await withOptionalTransaction(async (session) => {
       const [address, cartDoc] = await Promise.all([
         Address.findOne({ _id: addressId, userId, isDeleted: false }).session(session),
@@ -275,8 +326,13 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
       );
 
       const ids = cartDoc.items.map((i) => i.productId);
-      const products = await Product.find({ _id: mongoose.trusted({ $in: ids }), isActive: true }).session(session);
+      const products = await Product.find({ _id: mongoose.trusted({ $in: ids }), ...visible }).session(session);
       const byId = Object.fromEntries(products.map((p) => [p._id, p]));
+
+      // Test Mode: an all-test cart is a test order (never mixed with real
+      // items). Decided before any stock moves, so a refusal leaves nothing behind.
+      isTestOrder = classifyCart(products).isTest;
+      if (isTestOrder && payment.method === "online") gateway = await gatewayForTestOrder();
 
       const items = [];
       let subtotal = 0;
@@ -335,7 +391,9 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
         });
       }
 
-      const deliveryBreakdown = await deliveryFor({ subtotal, weightKg, state: address.state });
+      const priced = await deliveryFor({ subtotal, weightKg, state: address.state });
+      // Test orders ship free, matching the cart and checkout quote.
+      const deliveryBreakdown = isTestOrder ? { ...priced, delivery: 0, freeDelivery: true } : priced;
       const { delivery } = deliveryBreakdown;
       const code = couponCode ?? cartDoc.appliedCouponCode;
       let discount = 0;
@@ -362,6 +420,7 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
         [
           {
             userId,
+            isTest: isTestOrder,
             status: payment.method === "cod" ? "placed" : "pending_payment",
             items,
             subtotal,
@@ -371,9 +430,12 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
             couponCode: code ?? null,
             total,
             address: snapshotAddress(address),
-            payment: { method: payment.method, status: "pending" },
+            payment: { method: payment.method, status: "pending", gatewayMode: gateway === "test" ? "test" : null },
             timeline: baseTimeline(),
-            expectedDeliveryAt: new Date(Date.now() + 36 * 60 * 60 * 1000),
+            // Left unset (was always now + 36h). The admin sets the expected
+            // delivery date from Delivery → Update tracking; the app shows it
+            // only once set.
+            expectedDeliveryAt: null,
           },
         ],
         { session },
@@ -393,7 +455,8 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
           amountInPaise: Math.round(total * 100),
           currency: "INR",
           receipt: order.orderNumber,
-          notes: { internalOrderId: order._id, userId },
+          notes: { internalOrderId: order._id, userId, ...(isTestOrder ? { testMode: "true" } : {}) },
+          gateway,
         });
         order.payment.razorpayOrderId = rzpOrder.id;
         await order.save({ session });
@@ -412,23 +475,33 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
     if (resultOrder.payment.method === "cod") {
       sendOrderConfirmationEmail(resultOrder).catch(() => {});
       autoShip(resultOrder, "placed").catch(() => {});
+      notifyOrderPlaced(resultOrder).catch(() => {});
     }
 
-    const response = { order: orderResponse(resultOrder) };
-    if (resultOrder.payment.method === "online") {
+    if (resultOrder.payment.method === "online") return onlineCheckoutResponse(resultOrder, rzpOrder, gateway);
+    return { order: orderResponse(resultOrder) };
+};
+
+const onlineCheckoutResponse = async (resultOrder, rzpOrder, gateway) => {
       // Never let a prefill lookup fail an order that is already placed.
-      const payerEmail = await User.findById(userId)
+      const payerEmail = await User.findById(resultOrder.userId)
         .select("email")
         .lean()
         .then((u) => u?.email ?? null)
         .catch(() => null);
-      response.razorpay = {
+      const razorpay = {
         orderId: rzpOrder.id,
         amount: rzpOrder.amount,
         currency: rzpOrder.currency,
-        keyId: env.RAZORPAY_KEY_ID,
+        // The key pair this order was created with (test keys in Test Mode).
+        keyId: keyIdFor(gateway),
+        // Branding on the Razorpay sheet, so the customer sees who they are
+        // paying and for what (Contract D). The logo must be an absolute https URL.
+        name: "Carnet MMM",
+        description: `Order #${resultOrder.orderNumber}`,
+        image: env.EMAIL_LOGO_URL,
         prefill: {
-          contact: resultOrder.address.phone,
+          contact: razorpayContact(resultOrder.address.phone),
           name: resultOrder.address.name,
           // Razorpay asks the customer for an email when it is not prefilled,
           // which is an extra field in the middle of paying. We always have
@@ -438,8 +511,7 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
         theme: { color: "#E8A020" },
         notes: { internalOrderId: resultOrder._id },
       };
-    }
-    return response;
+    return { order: orderResponse(resultOrder), razorpay };
 };
 
 export const listOrders = async (userId, query) => {
@@ -467,17 +539,36 @@ export const listOrders = async (userId, query) => {
 
   const docs = await Order.find(filter).sort({ placedAt: -1 }).limit(query.limit + 1).lean();
   const { data, page } = buildCursorPage(docs, query.limit, { secondaryField: "placedAt" });
-  return { data: data.map(orderListItem), page };
+
+  // canReturn / refund / return-stage labels for the whole page in two queries.
+  const ids = data.map((o) => o._id);
+  const [returns, refunds] = ids.length
+    ? await Promise.all([
+        Return.find({ orderId: mongoose.trusted({ $in: ids }) }).sort({ createdAt: -1 }).lean(),
+        Refund.find({ orderId: mongoose.trusted({ $in: ids }) }).sort({ createdAt: -1 }).lean(),
+      ])
+    : [[], []];
+  const firstBy = (rows) => {
+    const m = new Map();
+    for (const r of rows ?? []) if (!m.has(r.orderId)) m.set(r.orderId, r);
+    return m;
+  };
+  const retBy = firstBy(returns);
+  const refundBy = firstBy(refunds);
+  return { data: data.map((o) => orderListItem(o, retBy.get(o._id) ?? null, refundBy.get(o._id) ?? null)), page };
 };
 
 export const getOrder = async (userId, id) => {
   const order = await Order.findOne({ _id: id, userId });
   if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
   const ret = await Return.findOne({ orderId: order._id }).sort({ createdAt: -1 }).lean();
-  const refund = ret ? await Refund.findOne({ returnId: ret._id }).sort({ createdAt: -1 }).lean() : null;
+  const [refund, latestRefund] = await Promise.all([
+    ret ? Refund.findOne({ returnId: ret._id }).sort({ createdAt: -1 }).lean() : null,
+    latestOrderRefund(order._id),
+  ]);
   // Same figure as the tax invoice for this order — see tax.summary.js.
   const tax = await gstSummarySafe(order.toObject ? order.toObject() : order);
-  return { ...orderResponse(order, ret, refund), tax };
+  return { ...orderResponse(order, ret, refund, latestRefund), tax };
 };
 
 export const cancelOrder = async (userId, id, { reason, notes }) => {
@@ -486,6 +577,7 @@ export const cancelOrder = async (userId, id, { reason, notes }) => {
   if (!CANCELLABLE.includes(order.status)) {
     throw ApiError.conflict("NOT_CANCELLABLE", "Order can no longer be cancelled");
   }
+  const previousStatus = order.status;
   order.status = "cancelled";
   order.cancelReason = reason;
   order.cancelNotes = notes ?? null;
@@ -513,12 +605,18 @@ export const cancelOrder = async (userId, id, { reason, notes }) => {
   // The order never completed, so the coupon it spent goes back to the customer.
   await releaseCouponUsage(order._id).catch(() => {});
   cancelShipment(order).catch(() => {});
-  return orderResponse(await Order.findById(order._id));
+  const saved = await Order.findById(order._id);
+  // Same message (push + email) the customer gets when the store cancels.
+  await notifyOrderStatus(saved, { previousStatus });
+  return orderResponse(saved, null, null, await latestOrderRefund(order._id));
 };
 
 export const reorder = async (userId, id) => {
   const order = await Order.findOne({ _id: id, userId });
   if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
+  if (order.orderType === "bulk") {
+    throw ApiError.conflict("BULK_REORDER_REQUIRED", "Bulk orders cannot be reordered. Send a new bulk request instead.");
+  }
 
   const cart = await Cart.findOneAndUpdate(
     { userId },
@@ -534,4 +632,4 @@ export const reorder = async (userId, id) => {
   return hydrateCart(cart);
 };
 
-export { orderResponse, STATUS_LABELS };
+export { orderResponse, STATUS_LABELS, CANCELLABLE };

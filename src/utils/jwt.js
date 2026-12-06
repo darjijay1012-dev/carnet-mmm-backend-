@@ -55,17 +55,18 @@ export async function signAccessToken(userId, claims = {}) {
   return { token, jti: payload.jti, expiresIn: env.JWT_ACCESS_TTL };
 }
 
-export async function signRefreshToken(userId) {
+export async function signRefreshToken(userId, ttlSec = env.JWT_REFRESH_TTL) {
   const key = await getSigningKey();
+  const ttl = Math.max(1, Math.floor(ttlSec));
   const payload = baseClaims(userId, { type: "refresh" });
   const token = await new SignJWT(payload)
     .setProtectedHeader({ alg })
     .setIssuer(env.JWT_ISSUER)
     .setAudience(env.JWT_AUDIENCE)
     .setIssuedAt()
-    .setExpirationTime(`${env.JWT_REFRESH_TTL}s`)
+    .setExpirationTime(`${ttl}s`)
     .sign(key);
-  return { token, jti: payload.jti, expiresIn: env.JWT_REFRESH_TTL };
+  return { token, jti: payload.jti, expiresIn: ttl };
 }
 
 export async function verifyToken(token, expectedType) {
@@ -86,10 +87,14 @@ export async function verifyToken(token, expectedType) {
   }
 }
 
-export async function issueTokenPair(userId, claims = {}) {
+/**
+ * `refreshTtlSec` overrides JWT_REFRESH_TTL for this pair — admin sessions use
+ * it to run on their own fixed lifetime (ADMIN_SESSION_TTL).
+ */
+export async function issueTokenPair(userId, claims = {}, { refreshTtlSec } = {}) {
   const [access, refresh] = await Promise.all([
     signAccessToken(userId, claims),
-    signRefreshToken(userId),
+    signRefreshToken(userId, refreshTtlSec),
   ]);
   return {
     accessToken: access.token,

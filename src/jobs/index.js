@@ -24,6 +24,7 @@ import {
   newOrderAlerts,
   shiprocketTrackingSync,
   refundStatusSync,
+  paymentRefundRecheck,
   pushTokenCleanup,
   scheduledPushDispatch,
 } from "./ops.jobs.js";
@@ -65,6 +66,7 @@ const JOBS = [
   newOrderAlerts,
   shiprocketTrackingSync,
   refundStatusSync,
+  paymentRefundRecheck,
   lowStockScan,
   dailySalesDigest,
 

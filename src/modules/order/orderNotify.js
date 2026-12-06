@@ -11,6 +11,7 @@ import { gstSummarySafe } from "./tax.summary.js";
 import User from "../user/user.model.js";
 import Notification from "../notification/notification.model.js";
 import { enqueue } from "../notification/notification.service.js";
+import { REFUND_LABELS, inr, refundBankReference } from "./refundView.js";
 
 /**
  * Transactional customer notifications for order and return status changes.
@@ -24,6 +25,11 @@ import { enqueue } from "../notification/notification.service.js";
  * daily cap) and honour only the customer's own "Order updates" switch. The
  * in-app feed entry is always written so the bell stays a complete history.
  *
+ * Copy rules: say what happened, with the order number and the amount where it
+ * matters; never claim more than we know. In particular a Razorpay refund that
+ * is "processed" has been SENT to the bank — it reaches the customer in 5–7
+ * working days — so no message ever says the money was received or credited.
+ *
  * Never throws. A notification failure must not undo a status change the admin
  * has already committed.
  */
@@ -33,11 +39,25 @@ import { enqueue } from "../notification/notification.service.js";
 const orderLink = (order) => `/order/${order._id}`;
 const trackLink = (order) => `/order/track?orderId=${order._id}`;
 
+const wasPaidOnline = (o) =>
+  o.payment?.method === "online" && ["paid", "refunded"].includes(o.payment?.status);
+
 const ORDER_MESSAGES = {
+  // COD orders only: an online order announces itself with "payment received"
+  // (payment.service markOrderPaid) once the money is in.
+  placed: {
+    type: "order_placed",
+    title: (o) => `Order #${o.orderNumber} placed`,
+    body: (o) =>
+      `Thank you for shopping with Carnet MMM. Please keep ${inr(o.total)} ready to pay in cash on delivery. We'll let you know once your order is confirmed.`,
+    iconKey: "check",
+    tintKey: "success",
+    link: orderLink,
+  },
   confirmed: {
     type: "order_confirmed",
     title: (o) => `Order #${o.orderNumber} confirmed`,
-    body: () => "Your order is confirmed and will be packed shortly.",
+    body: () => "Good news! Your order has been confirmed and is being prepared. We'll update you when it's packed.",
     iconKey: "check",
     tintKey: "success",
     link: orderLink,
@@ -45,7 +65,7 @@ const ORDER_MESSAGES = {
   packed: {
     type: "order_packed",
     title: (o) => `Order #${o.orderNumber} packed`,
-    body: () => "Your items are packed and waiting for the courier.",
+    body: () => "Your order is packed and will be handed over to our delivery partner soon.",
     iconKey: "box",
     tintKey: "primary",
     link: orderLink,
@@ -55,8 +75,8 @@ const ORDER_MESSAGES = {
     title: (o) => `Order #${o.orderNumber} shipped`,
     body: (o) =>
       o.awb
-        ? `Your order is on its way. Tracking number: ${o.awb}.`
-        : "Your order is on its way.",
+        ? `Your order is on its way. Tracking number: ${o.awb}. Tap to track your parcel.`
+        : "Your order is on its way. Tap to track your parcel.",
     iconKey: "truck",
     tintKey: "primary",
     link: trackLink,
@@ -66,8 +86,8 @@ const ORDER_MESSAGES = {
     title: (o) => `Order #${o.orderNumber} out for delivery`,
     body: (o) =>
       o.payment?.method === "cod"
-        ? `Arriving today. Please keep ₹${o.total} ready for Cash on Delivery.`
-        : "Arriving today. Please keep your phone handy.",
+        ? `Your order will be delivered today. Please keep ${inr(o.total)} ready for Cash on Delivery.`
+        : "Your order will be delivered today. Please keep your phone reachable.",
     iconKey: "truck",
     tintKey: "accent",
     link: trackLink,
@@ -75,7 +95,8 @@ const ORDER_MESSAGES = {
   delivered: {
     type: "order_delivered",
     title: (o) => `Order #${o.orderNumber} delivered`,
-    body: () => "Your order has been delivered. Something not right? You can request a return within 7 days.",
+    body: () =>
+      "Your order has been delivered. Not happy with something? You can request a return within 7 days from the order page.",
     iconKey: "check",
     tintKey: "success",
     link: orderLink,
@@ -84,14 +105,23 @@ const ORDER_MESSAGES = {
     type: "order_cancelled",
     title: (o) => `Order #${o.orderNumber} cancelled`,
     body: (o) =>
-      o.payment?.status === "paid" || o.payment?.status === "refunded"
-        ? "Your order was cancelled. Any amount paid online will be refunded to the original payment method."
-        : "Your order was cancelled.",
+      wasPaidOnline(o)
+        ? `Your order has been cancelled. A refund of ${inr(o.total)} has been initiated to your original payment method — we'll keep you updated on its progress.`
+        : "Your order has been cancelled. No payment is due for this order.",
     iconKey: "close",
     tintKey: "error",
     link: orderLink,
   },
 };
+
+/** Refund copy for a return or cancellation refund. `extra` carries amount/method/bankReference. */
+const refundAmount = (extra) => (extra?.amount ? `${inr(extra.amount)} ` : "");
+const refundRef = (extra) => (extra?.bankReference ? ` Bank reference: ${extra.bankReference}.` : "");
+
+const processedBody = (extra) =>
+  extra?.method === "manual"
+    ? `Your refund of ${refundAmount(extra)}has been sent to your bank account.${refundRef(extra)} It may take up to 3 working days to reflect.`
+    : `Your refund of ${refundAmount(extra)}has been processed by Razorpay and will reach your bank in 5–7 working days.${refundRef(extra)}`;
 
 const RETURN_MESSAGES = {
   requested: {
@@ -104,7 +134,7 @@ const RETURN_MESSAGES = {
   approved: {
     type: "return_approved",
     title: (o) => `Return approved for #${o.orderNumber}`,
-    body: () => "Your return is approved. Our courier partner will collect the items shortly.",
+    body: () => "Your return request is approved. We'll arrange a pickup and share the details with you shortly.",
     iconKey: "check",
     tintKey: "success",
   },
@@ -122,14 +152,14 @@ const RETURN_MESSAGES = {
   picked: {
     type: "return_picked",
     title: (o) => `Return picked up for #${o.orderNumber}`,
-    body: () => "The courier has collected your items. We'll start your refund once they reach us.",
+    body: () => "Our courier partner has collected your items. We'll initiate your refund once they reach us and pass a quick check.",
     iconKey: "truck",
     tintKey: "primary",
   },
   item_received: {
     type: "return_received",
     title: (o) => `We've received your return for #${o.orderNumber}`,
-    body: () => "Your items reached us. We're checking them and will start your refund shortly.",
+    body: () => "Your items have reached us. We're checking them and will initiate your refund shortly.",
     iconKey: "check",
     tintKey: "success",
   },
@@ -145,21 +175,35 @@ const RETURN_MESSAGES = {
     type: "refund_initiated",
     title: (o) => `Refund initiated for #${o.orderNumber}`,
     body: (_o, _r, extra) =>
-      extra?.amount
-        ? `A refund of ₹${extra.amount} has been initiated. It usually reaches you in 5–7 working days.`
-        : "Your refund has been initiated. It usually reaches you in 5–7 working days.",
+      `A refund of ${extra?.amount ? inr(extra.amount) : "your amount"} has been initiated to your original payment method. We'll notify you as soon as Razorpay processes it.`,
     iconKey: "wallet",
-    tintKey: "success",
+    tintKey: "primary",
   },
   refunded: {
     type: "refund_processed",
-    title: (o) => `Refund completed for #${o.orderNumber}`,
-    body: (o, _r, extra) =>
-      `${extra?.amount ? `₹${extra.amount} has been refunded` : "Your refund has been processed"}${
-        o.payment?.method === "online" ? " to your original payment method" : ""
-      }. Thank you for shopping with Carnet.`,
+    title: (o) => `Refund processed for #${o.orderNumber}`,
+    body: (_o, _r, extra) => processedBody(extra),
     iconKey: "wallet",
     tintKey: "success",
+  },
+};
+
+/** Refund updates that are not tied to a return (cancellation refunds, and failures of any refund). */
+const REFUND_MESSAGES = {
+  processed: {
+    type: "refund_processed",
+    title: (o) => `Refund processed for #${o.orderNumber}`,
+    body: (extra) => processedBody(extra),
+    iconKey: "wallet",
+    tintKey: "success",
+  },
+  failed: {
+    type: "refund_delayed",
+    title: (o) => `${REFUND_LABELS.failed.split(" — ")[0]} for #${o.orderNumber}`,
+    body: (extra) =>
+      `Your refund of ${refundAmount(extra)}is taking longer than expected — our team is on it and will update you shortly. No action is needed from you.`,
+    iconKey: "wallet",
+    tintKey: "warning",
   },
 };
 
@@ -177,15 +221,6 @@ const deliver = async (userId, msg, payload) => {
   }
   await Notification.create({ userId, ...msg, payload: payload ?? {} });
 };
-
-/**
- * Notify the customer that their order moved to `order.status`.
- *
- * @param {object} order           Order document (after the change is saved).
- * @param {object} [opts]
- * @param {string} [opts.previousStatus]  Skips the message when unchanged, so
- *                                        re-saving the same status is silent.
- */
 
 /**
  * Status emails, sent alongside the push.
@@ -223,7 +258,9 @@ const emailOrderStatus = async (order) => {
       total: order.total,
       trackingUrl: order.trackingUrl ?? null,
       reason: order.cancelReason ?? null,
-      refundExpected: order.payment?.status === "paid",
+      // Paid online, so the cancellation refunds it — including an instant
+      // refund that has already flipped the payment to "refunded".
+      refundExpected: wasPaidOnline(order),
     }),
   });
 };
@@ -237,11 +274,20 @@ const emailRefund = async (order, extra) => {
       name: (order.address?.name || user.name || "").split(" ")[0],
       orderNumber: order.orderNumber,
       amount: extra.amount ?? order.total,
-      method: order.payment?.method === "cod" ? "your bank account" : null,
+      manual: extra.method === "manual" || order.payment?.method === "cod",
+      bankReference: extra.bankReference ?? null,
     }),
   });
 };
 
+/**
+ * Notify the customer that their order moved to `order.status`.
+ *
+ * @param {object} order           Order document (after the change is saved).
+ * @param {object} [opts]
+ * @param {string} [opts.previousStatus]  Skips the message when unchanged, so
+ *                                        re-saving the same status is silent.
+ */
 export const notifyOrderStatus = async (order, { previousStatus } = {}) => {
   try {
     if (!order?.userId) return;
@@ -272,11 +318,36 @@ export const notifyOrderStatus = async (order, { previousStatus } = {}) => {
 };
 
 /**
+ * "Order placed" for a Cash on Delivery order (the confirmation email is sent
+ * separately by orderEmail.js). Online orders are announced by the payment.
+ */
+export const notifyOrderPlaced = async (order) => {
+  try {
+    if (!order?.userId || order.payment?.method !== "cod") return;
+    const spec = ORDER_MESSAGES.placed;
+    await deliver(
+      order.userId,
+      {
+        type: spec.type,
+        title: spec.title(order),
+        body: spec.body(order),
+        deepLink: spec.link(order),
+        iconKey: spec.iconKey,
+        tintKey: spec.tintKey,
+      },
+      { orderId: order._id, orderNumber: order.orderNumber, status: order.status },
+    );
+  } catch (err) {
+    logger.error({ err, orderId: order?._id }, "order placed notification failed");
+  }
+};
+
+/**
  * Notify the customer about a return/refund transition.
  *
  * @param {object} ret     Return document (status already updated).
  * @param {object} order   The order the return belongs to.
- * @param {object} [extra] `{ amount }` for refund messages.
+ * @param {object} [extra] `{ amount, method, bankReference }` for refund messages.
  */
 export const notifyReturnStatus = async (ret, order, extra = {}) => {
   try {
@@ -305,4 +376,39 @@ export const notifyReturnStatus = async (ret, order, extra = {}) => {
   }
 };
 
-export default { notifyOrderStatus, notifyReturnStatus };
+/**
+ * A refund outside the return flow changed state: a cancellation refund that
+ * Razorpay has processed, or any refund Razorpay rejected ("Refund delayed —
+ * our team is on it"; the admin is alerted separately).
+ *
+ * @param {object} order
+ * @param {object} refund  Refund document.
+ * @param {"processed"|"failed"} event
+ */
+export const notifyRefundUpdate = async (order, refund, event) => {
+  try {
+    if (!order?.userId || !refund) return;
+    const spec = REFUND_MESSAGES[event];
+    if (!spec) return;
+    const extra = { amount: refund.amount, method: refund.method, bankReference: refundBankReference(refund) };
+    await deliver(
+      order.userId,
+      {
+        type: spec.type,
+        title: spec.title(order),
+        body: spec.body(extra),
+        deepLink: orderLink(order),
+        iconKey: spec.iconKey,
+        tintKey: spec.tintKey,
+      },
+      { orderId: order._id, refundId: refund._id, refundStatus: event, ...extra },
+    );
+    if (event === "processed") {
+      emailRefund(order, extra).catch((err) => logger.error({ err, refundId: refund._id }, "refund email failed"));
+    }
+  } catch (err) {
+    logger.error({ err, refundId: refund?._id, event }, "refund notification failed");
+  }
+};
+
+export default { notifyOrderStatus, notifyOrderPlaced, notifyReturnStatus, notifyRefundUpdate };

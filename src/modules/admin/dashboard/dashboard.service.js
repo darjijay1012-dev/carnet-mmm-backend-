@@ -26,11 +26,11 @@ export const stats = async () => {
 
   const [todayAgg, yestAgg, pending, lowStock] = await Promise.all([
     Order.aggregate([
-      { $match: { placedAt: { $gte: today }, status: { $ne: "cancelled" } } },
+      { $match: { placedAt: { $gte: today }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
       { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: "$total" } } },
     ]),
     Order.aggregate([
-      { $match: { placedAt: { $gte: yest, $lt: today }, status: { $ne: "cancelled" } } },
+      { $match: { placedAt: { $gte: yest, $lt: today }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
       { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: "$total" } } },
     ]),
     Order.countDocuments({
@@ -70,7 +70,7 @@ export const revenueChart = async (period = "7D") => {
   const days = period === "90D" ? 90 : period === "30D" ? 30 : 7;
   const since = startOfNDaysAgo(days - 1);
   const rows = await Order.aggregate([
-    { $match: { placedAt: { $gte: since }, status: { $ne: "cancelled" } } },
+    { $match: { placedAt: { $gte: since }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     {
       $group: {
         _id: { $dateToString: { format: "%Y-%m-%d", date: "$placedAt", timezone: "Asia/Kolkata" } },
@@ -98,7 +98,7 @@ const PALETTE = ["#E8A020", "#1C2951", "#2D9B4E", "#9298A8", "#D5436C", "#6F4E37
 
 export const categoryOrders = async () => {
   const rows = await Order.aggregate([
-    { $match: { status: { $ne: "cancelled" } } },
+    { $match: { status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     { $unwind: "$items" },
     {
       $group: {
@@ -148,7 +148,7 @@ export const recentOrders = async (limit = 8) => {
 
 export const topProducts = async (limit = 6) => {
   const rows = await Order.aggregate([
-    { $match: { status: { $ne: "cancelled" }, placedAt: { $gte: startOfNDaysAgo(7) } } },
+    { $match: { status: { $ne: "cancelled" }, isTest: { $ne: true }, placedAt: { $gte: startOfNDaysAgo(7) } } },
     { $unwind: "$items" },
     {
       $group: {

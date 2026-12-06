@@ -19,23 +19,16 @@ const signupProfile = z.object({
   phone: e164,
 });
 
-// Kept identical to the app's AuthValidators.password so a password the form
-// accepts is never rejected here. Not trimmed: spaces are legal characters.
-export const password = z
-  .string()
-  .min(8, "Password must be at least 8 characters")
-  .max(128, "Password is too long")
-  .regex(/[A-Za-z]/, "Password must contain a letter")
-  .regex(/\d/, "Password must contain a number");
-
+/**
+ * Customer auth is email OTP only: there is no password at signup or sign-in.
+ * An older app build that still sends `password` has it stripped here (zod
+ * drops unknown keys), so it is never stored and never rejected.
+ */
 export const requestOtpSchema = z
   .object({
     email,
     purpose: z.enum(["login", "signup"]).default("login"),
     profile: signupProfile.optional(),
-    // Optional so the guest sign-in sheet (code only, no password) keeps
-    // working; the full signup screen always sends one.
-    password: password.optional(),
   })
   .superRefine((v, ctx) => {
     // Signup collects name + phone up front so a verified code can create a
@@ -56,30 +49,7 @@ export const requestOtpSchema = z
         message: "profile is not accepted when signing in",
       });
     }
-    if (v.purpose === "login" && v.password) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["password"],
-        message: "Use /auth/login to sign in with a password",
-      });
-    }
   });
-
-export const loginSchema = z.object({
-  email,
-  // Not the full policy: an account created under an older rule must still be
-  // able to sign in. Only reject what can never match.
-  password: z.string().min(1, "Enter your password").max(128),
-});
-
-export const forgotPasswordSchema = z.object({ email });
-
-export const resetPasswordSchema = z.object({
-  sessionId: z.string().trim().min(1),
-  email,
-  otp: z.string().trim().regex(/^\d{4,8}$/, "Enter the code from your email"),
-  newPassword: password,
-});
 
 export const resendOtpSchema = z.object({
   sessionId: z.string().trim().min(1),

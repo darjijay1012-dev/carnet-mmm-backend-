@@ -35,8 +35,6 @@ const SAMPLE_ITEMS = [
 const SAMPLES = {
   "otp-login": () => T.otpLogin({ code: "123456", ttlMinutes: 10 }),
   "otp-signup": () => T.otpSignup({ code: "408192", ttlMinutes: 10, name: "Demo One" }),
-  "otp-password-reset": () => T.otpPasswordReset({ code: "771204", ttlMinutes: 10 }),
-  "password-changed": () => T.passwordChanged({ name: "Demo One" }),
   welcome: () => T.welcome({ name: "Demo One" }),
   "order-confirmation": () =>
     T.orderConfirmation({

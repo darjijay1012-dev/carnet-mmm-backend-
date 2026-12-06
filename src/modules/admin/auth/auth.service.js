@@ -54,11 +54,14 @@ export const login = async ({ email, password, rememberMe }, meta = {}) => {
   admin.lastActiveAt = new Date();
   await admin.save();
 
-  const tokens = await issueTokenPair(admin._id, {
-    ...ADMIN_CLAIM,
-    role: admin.role,
-    email: admin.email,
-  });
+  // An admin session lasts ADMIN_SESSION_TTL (2 days) from sign-in. The panel
+  // refreshes the short access token in the background throughout, so the
+  // admin is not asked to log in again until the session itself ends.
+  const tokens = await issueTokenPair(
+    admin._id,
+    { ...ADMIN_CLAIM, role: admin.role, email: admin.email },
+    { refreshTtlSec: env.ADMIN_SESSION_TTL },
+  );
 
   await persistRefresh({
     jti: tokens.refreshJti,
@@ -99,11 +102,18 @@ export const refresh = async ({ refreshToken: presented }, meta = {}) => {
     throw ApiError.unauthorized("INVALID_REFRESH", "Admin no longer available");
   }
 
-  const tokens = await issueTokenPair(admin._id, {
-    ...ADMIN_CLAIM,
-    role: admin.role,
-    email: admin.email,
-  });
+  // Rotation keeps the session's original deadline: refreshing must not turn
+  // a 2-day session into one that never ends.
+  const remainingSec = Math.floor((new Date(stored.expiresAt).getTime() - Date.now()) / 1000);
+  if (remainingSec <= 0) {
+    throw ApiError.unauthorized("SESSION_EXPIRED", "Session expired, please sign in again");
+  }
+
+  const tokens = await issueTokenPair(
+    admin._id,
+    { ...ADMIN_CLAIM, role: admin.role, email: admin.email },
+    { refreshTtlSec: remainingSec },
+  );
 
   stored.revokedAt = new Date();
   stored.replacedBy = tokens.refreshJti;

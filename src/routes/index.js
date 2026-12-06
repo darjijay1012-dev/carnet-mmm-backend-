@@ -16,6 +16,7 @@ import orderRoutes from "../modules/order/order.routes.js";
 import paymentRoutes from "../modules/payment/payment.routes.js";
 import notificationRoutes from "../modules/notification/notification.routes.js";
 import bulkInquiryRoutes from "../modules/bulkInquiry/bulkInquiry.routes.js";
+import bulkRequestRoutes from "../modules/bulkInquiry/bulkRequest.routes.js";
 import faqRoutes from "../modules/support/faq.routes.js";
 import supportRoutes from "../modules/support/support.routes.js";
 import configRoutes from "../modules/appConfig/config.routes.js";
@@ -41,7 +42,8 @@ router.use("/checkout", checkoutRoutes);
 router.use("/orders", orderRoutes);
 router.use("/payments", paymentRoutes);
 router.use("/notifications", notificationRoutes);
-router.use("/bulk-inquiries", bulkInquiryRoutes);
+router.use("/bulk-inquiries", bulkInquiryRoutes); // legacy app builds
+router.use("/bulk-requests", bulkRequestRoutes);
 router.use("/faqs", faqRoutes);
 router.use("/support", supportRoutes);
 router.use("/config", configRoutes);

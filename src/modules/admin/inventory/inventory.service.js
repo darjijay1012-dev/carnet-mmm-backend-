@@ -48,7 +48,7 @@ export const list = async (q) => {
   );
   // The page sends `status`; tolerate the older `tab` param too.
   const statusFilter = q.status ?? q.tab;
-  const filter = {};
+  const filter = { isTest: { $ne: true } }; // test products live in the Test Mode panel
   if (statusFilter === "Low Stock") {
     filter.isActive = true;
     filter.stock = { $gt: 0 };

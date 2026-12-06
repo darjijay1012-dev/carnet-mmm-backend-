@@ -4,24 +4,21 @@ import { requireAuth } from "../../middlewares/auth.middleware.js";
 import {
   emailOtpRequestLimiter,
   emailOtpVerifyLimiter,
-  passwordLoginLimiter,
 } from "../../middlewares/rateLimit.middleware.js";
 import {
-  forgotPasswordSchema,
-  loginSchema,
   logoutSchema,
   refreshSchema,
   requestOtpSchema,
   resendOtpSchema,
-  resetPasswordSchema,
   verifyOtpSchema,
 } from "./auth.validation.js";
 import * as ctl from "./auth.controller.js";
 
 const router = Router();
 
-// Email codes: signup verification and code-based sign-in share these
-// endpoints and differ only by `purpose`.
+// Customer auth is email OTP only. Signup verification and sign-in share these
+// endpoints and differ only by `purpose`. The old password endpoints
+// (/login, /password/forgot, /password/reset) are gone and answer 404.
 router.post(
   "/email/request-otp",
   emailOtpRequestLimiter,
@@ -39,22 +36,6 @@ router.post(
   emailOtpVerifyLimiter,
   validate({ body: verifyOtpSchema }),
   ctl.verifyEmailOtp,
-);
-
-// Email + password sign-in, and the code-backed "Forgot password" flow.
-// Reset codes are resent through /email/resend-otp with their sessionId.
-router.post("/login", passwordLoginLimiter, validate({ body: loginSchema }), ctl.login);
-router.post(
-  "/password/forgot",
-  emailOtpRequestLimiter,
-  validate({ body: forgotPasswordSchema }),
-  ctl.forgotPassword,
-);
-router.post(
-  "/password/reset",
-  emailOtpVerifyLimiter,
-  validate({ body: resetPasswordSchema }),
-  ctl.resetPassword,
 );
 
 router.post("/refresh", validate({ body: refreshSchema }), ctl.refresh);

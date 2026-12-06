@@ -38,6 +38,10 @@ const productSchema = new Schema(
     salePrice: { type: Number, required: true, min: 0 },
     stock: { type: Number, default: 0, min: 0 },
     isActive: { type: Boolean, default: true, index: true },
+    // Admin Test Mode product (₹10 / ₹20). Always stored with isActive false, so
+    // every public listing, search, feed and cron skips it; only accounts on
+    // the Test Mode tester list can see and buy it (modules/testMode).
+    isTest: { type: Boolean, default: false, index: true },
 
     // GST classification. Deliberately null by default and never backfilled with
     // a guess — a wrong HSN code or rate on a filed invoice is a compliance

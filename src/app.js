@@ -15,6 +15,7 @@ import notFound from "./middlewares/notFound.middleware.js";
 import errorHandler from "./middlewares/error.middleware.js";
 import { defaultUserLimiter } from "./middlewares/rateLimit.middleware.js";
 import apiRoutes from "./routes/index.js";
+import { deepHealthHandler } from "./routes/health.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -75,6 +76,9 @@ app.use(clientHeaders);
 
 // health
 app.get("/health", (_req, res) => res.json({ status: "ok", env: env.NODE_ENV, uptime: process.uptime() }));
+// Pings MongoDB too; hit every 10 min by .github/workflows/keep-alive.yml so
+// neither the Render instance nor the database connection goes cold.
+app.get("/health/deep", deepHealthHandler());
 app.get("/", (_req, res) => res.json({ name: "Carnet API", version: "1.0.0" }));
 
 // versioned API

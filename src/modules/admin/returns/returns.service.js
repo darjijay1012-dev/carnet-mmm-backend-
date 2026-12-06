@@ -70,7 +70,8 @@ const nextActions = (r, order, refund) => {
   const out = [];
   if (r.status === "requested") out.push("approve", "reject");
   if (r.status === "approved") {
-    if (!r.pickup?.awb) out.push("book_pickup");
+    // A Test Mode order is never shipped, so no real courier is offered.
+    if (!r.pickup?.awb && !order?.isTest) out.push("book_pickup");
     out.push("manual_pickup", "mark_picked", "mark_received");
     if (!r.pickup?.pickedAt) out.push("reject");
   }
@@ -107,6 +108,8 @@ const toAdmin = async (r) => {
     id: r._id,
     orderId: r.orderId,
     orderNumber: order?.orderNumber ?? r.orderId,
+    // Placed in admin Test Mode: no Shiprocket pickup, use the manual steps.
+    isTest: Boolean(order?.isTest),
     customer: user?.name ?? order?.address?.name ?? "—",
     customerPhone: user?.phone ?? order?.address?.phone ?? "",
     customerEmail: user?.email ?? "",
@@ -141,6 +144,8 @@ const toAdmin = async (r) => {
           failureReason: refund.failureReason ?? null,
           createdAt: refund.createdAt,
           processedAt: refund.processedAt ?? null,
+          bankReference: refund.bankReference ?? null,
+          statusCheckedAt: refund.statusCheckedAt ?? null,
         }
       : null,
     refunds: refunds.map((x) => ({

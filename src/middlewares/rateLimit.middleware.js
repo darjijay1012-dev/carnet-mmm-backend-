@@ -3,7 +3,8 @@ import RedisStore from "rate-limit-redis";
 import { getRedis } from "../config/redis.js";
 import ApiError from "../utils/ApiError.js";
 import { peekStoreSettings } from "../modules/admin/settings/storeSettings.js";
-import { isReviewerEmail } from "../services/reviewerAccount.service.js";
+import { isTestAccountEmail } from "../modules/testMode/testMode.service.js";
+import EmailOtp from "../modules/auth/emailOtp.model.js";
 
 const handler = (_req, _res, next) =>
   next(ApiError.tooMany("RATE_LIMITED", "Too many requests, please slow down."));
@@ -35,9 +36,22 @@ export const buildLimiter = ({ windowMs, limit, keyGenerator, name, skipSuccessf
     requestPropertyName: `rateLimit:${name ?? "default"}`,
   });
 
-// The Play reviewer address is public, so anyone could burn its budget and lock
-// the reviewer out mid-review. Its code is fixed anyway; there is nothing to guard.
-const skipReviewer = (req) => isReviewerEmail(req.body?.email);
+// Admin-managed test accounts (Play Store reviewer, QA) are exempt: anyone who
+// knows the address could otherwise burn its budget and lock the reviewer out
+// mid-review. Their code is fixed and nothing is mailed; wrong guesses are
+// capped separately in emailOtp.service.js. Resend has only a sessionId, so the
+// session is looked up. Any lookup failure means "not exempt".
+const skipTestAccount = async (req) => {
+  try {
+    let email = req.body?.email;
+    if (!email && typeof req.body?.sessionId === "string") {
+      email = (await EmailOtp.findById(req.body.sessionId).select("email").lean())?.email;
+    }
+    return typeof email === "string" && (await isTestAccountEmail(email));
+  } catch {
+    return false;
+  }
+};
 
 // Per-endpoint presets (mirrors BACKEND_API.md §20)
 // Email OTP issuing: 5 per address per 15 minutes. Higher than the old SMS cap
@@ -49,7 +63,7 @@ export const emailOtpRequestLimiter = buildLimiter({
   limit: 5,
   keyGenerator: (req) => `otp-req:${req.body?.email ?? req.body?.sessionId ?? req.ip}`,
   name: "otp-request",
-  skip: skipReviewer,
+  skip: skipTestAccount,
 });
 
 // Verify request-level cap. The real brute-force defence is the 5-attempt
@@ -59,18 +73,7 @@ export const emailOtpVerifyLimiter = buildLimiter({
   limit: 20,
   keyGenerator: (req) => `otp-verify:${req.body?.email ?? req.ip}`,
   name: "otp-verify",
-  skip: skipReviewer,
-});
-
-// Password guessing: 8 failed attempts per address per 15 minutes. Keyed on
-// the email, not the IP, so rotating IPs doesn't buy extra guesses against one
-// account; successful sign-ins don't count toward the cap.
-export const passwordLoginLimiter = buildLimiter({
-  windowMs: 15 * 60 * 1000,
-  limit: 8,
-  keyGenerator: (req) => `pw-login:${String(req.body?.email ?? req.ip).trim().toLowerCase()}`,
-  name: "password-login",
-  skipSuccessfulRequests: true,
+  skip: skipTestAccount,
 });
 
 export const searchSuggestLimiter = buildLimiter({

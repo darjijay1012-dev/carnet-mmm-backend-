@@ -53,6 +53,10 @@ export const NOTIFICATION_TYPES = [
   "return_pickup_scheduled",
   "return_picked",
   "return_received",
+  // --- added 2026-11-29: Razorpay rejected a refund; the team is retrying ---
+  "refund_delayed",
+  // --- added 2026-12-06: bulk requests (quote / invoice / payment updates) ---
+  "bulk_request",
 ];
 
 const notificationSchema = new Schema(

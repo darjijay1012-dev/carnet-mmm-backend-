@@ -27,8 +27,6 @@ const ORDER = {
 const ALL = {
   otpLogin: T.otpLogin({ code: "123456", ttlMinutes: 10 }),
   otpSignup: T.otpSignup({ code: "123456", ttlMinutes: 10, name: "Demo" }),
-  otpPasswordReset: T.otpPasswordReset({ code: "123456", ttlMinutes: 10 }),
-  passwordChanged: T.passwordChanged({ name: "Demo" }),
   welcome: T.welcome({ name: "Demo" }),
   orderConfirmation: T.orderConfirmation({ ...ORDER, paymentMethod: "online" }),
   orderShipped: T.orderShipped({ ...ORDER, trackingUrl: "https://x.test/t/1" }),
@@ -70,7 +68,7 @@ for (const [name, mail] of Object.entries(ALL)) {
 }
 
 test("OTP emails show the code and its expiry prominently", () => {
-  for (const m of [ALL.otpLogin, ALL.otpSignup, ALL.otpPasswordReset]) {
+  for (const m of [ALL.otpLogin, ALL.otpSignup]) {
     assert.ok(m.html.includes("123456"), "code in html");
     assert.ok(m.html.includes("Expires in 10 minutes"), "expiry in html");
     assert.ok(m.subject.includes("123456"), "code in subject, for the lock screen");
@@ -103,7 +101,7 @@ test("a shipped order links to tracking; one without a URL shows no dead button"
 });
 
 test("a cancelled paid order promises the refund; an unpaid one does not", () => {
-  assert.ok(ALL.orderCancelled.html.includes("refunded"), "refund promised when paid");
+  assert.ok(ALL.orderCancelled.html.includes("refund of the amount you paid has been initiated"), "refund promised when paid");
   const unpaid = T.orderCancelled({ ...ORDER, refundExpected: false });
   assert.ok(unpaid.html.includes("Nothing has been charged"), "no false promise when unpaid");
 });
@@ -123,4 +121,38 @@ test("every subject is single-line, so clients cannot be header-injected", () =>
   for (const [name, mail] of Object.entries(ALL)) {
     assert.ok(!/[\r\n]/.test(mail.subject), `${name} subject has no newline`);
   }
+});
+
+test("order emails price each line from the order (unitPrice / lineTotal), never ₹0", () => {
+  const m = T.orderConfirmation({
+    name: "Demo",
+    orderNumber: "CN-1",
+    items: [{ name: "Gel Pen", qty: 3, unitPrice: 10, lineTotal: 30 }],
+    subtotal: 30,
+    total: 30,
+    paymentMethod: "online",
+  });
+  assert.ok(m.html.includes("₹30"), "line total in html");
+  assert.ok(m.text.includes("Gel Pen × 3 — ₹30"), "line total in text");
+  assert.ok(m.subject.includes("placed"), "placed, not confirmed — the store confirms separately");
+});
+
+test("status emails keep HTML tags out of the plain-text part", () => {
+  for (const m of [ALL.orderShipped, ALL.orderOutForDelivery, ALL.orderDelivered, ALL.orderCancelled]) {
+    assert.ok(!m.text.includes("<strong") && !m.text.includes("</strong>"), "no tags in text part");
+    assert.ok(m.text.includes("CN-481920"), "order number survives");
+  }
+});
+
+test("refund email: Razorpay processed → 5–7 working days, never claims the money arrived", () => {
+  const m = T.refundProcessed({ name: "Demo", orderNumber: "CN-1", amount: 10, bankReference: "633315837766" });
+  assert.ok(m.text.includes("Razorpay has processed your refund of ₹10"), "says Razorpay processed it");
+  assert.ok(m.text.includes("5–7 working days"), "sets the timing");
+  assert.ok(m.text.includes("633315837766"), "bank reference shown");
+  for (const word of [/credited/i, /received/i, /in your account now/i]) {
+    assert.ok(!word.test(m.text) && !word.test(m.html), `no "${word}" claim`);
+  }
+  const manual = T.refundProcessed({ name: "Demo", orderNumber: "CN-2", amount: 300, manual: true, bankReference: "UTR1" });
+  assert.ok(manual.text.includes("sent your refund of ₹300"), "manual refund wording");
+  assert.ok(!manual.text.includes("Razorpay"), "manual refunds do not mention Razorpay");
 });

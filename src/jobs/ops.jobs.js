@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import logger from "../config/logger.js";
-import Order from "../modules/order/order.model.js";
+import Order, { Refund } from "../modules/order/order.model.js";
 import Product from "../modules/product/product.model.js";
 import User from "../modules/user/user.model.js";
 import Settings from "../modules/admin/models/settings.model.js";
@@ -13,8 +13,12 @@ import { dailySalesDigest as digestTemplate } from "../services/emailTemplates.j
 import { getStoreSettings } from "../modules/admin/settings/storeSettings.js";
 import { lowStockAlert } from "../services/emailTemplates.js";
 import { syncTracking } from "../modules/order/shipping.service.js";
-import { syncPendingRefunds, syncReturnTracking } from "../modules/order/returnFlow.service.js";
-import { restockOrder } from "../modules/payment/payment.service.js";
+import {
+  refreshBankReference,
+  syncPendingRefunds,
+  syncReturnTracking,
+} from "../modules/order/returnFlow.service.js";
+import { reconcileWithGateway, restockOrder } from "../modules/payment/payment.service.js";
 import { releaseCouponUsage } from "../modules/coupon/coupon.service.js";
 
 const t = (op) => mongoose.trusted(op);
@@ -191,7 +195,20 @@ export const expireStalePayments = {
     if (!stale.length) return { affected: 0 };
 
     let expired = 0;
+    let recovered = 0;
     for (const order of stale) {
+      // Paid at Razorpay but never confirmed (app closed before verify, webhook
+      // missing): honour the payment instead of cancelling. When Razorpay
+      // cannot be asked, leave the order for the next run rather than risk
+      // cancelling one the customer paid for.
+      const gateway = await reconcileWithGateway(order);
+      if (gateway === "paid") {
+        recovered += 1;
+        continue;
+      }
+      if (gateway === "unknown") continue;
+
+
       // Claim the order first with a conditional update, and only restock if
       // the claim succeeded. The previous restock-then-update order double-
       // counted stock whenever a payment was captured in between: the items
@@ -216,8 +233,8 @@ export const expireStalePayments = {
       await releaseCouponUsage(claimed._id).catch(() => {});
       expired += 1;
     }
-    logger.info({ count: expired }, "Expired stale pending-payment orders.");
-    return { affected: expired };
+    logger.info({ count: expired, recovered }, "Expired stale pending-payment orders.");
+    return { affected: expired, recovered };
   },
 };
 
@@ -263,12 +280,12 @@ export const dailySalesDigest = {
 
     const [totals, pending, top] = await Promise.all([
       Order.aggregate([
-        { $match: { placedAt: { $gte: start, $lt: end }, status: { $ne: "cancelled" } } },
+        { $match: { placedAt: { $gte: start, $lt: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
         { $group: { _id: null, orders: { $sum: 1 }, revenue: { $sum: "$total" } } },
       ]),
       Order.countDocuments({ status: t({ $in: ["placed", "confirmed"] }) }),
       Order.aggregate([
-        { $match: { placedAt: { $gte: start, $lt: end }, status: { $ne: "cancelled" } } },
+        { $match: { placedAt: { $gte: start, $lt: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
         { $unwind: "$items" },
         { $group: { _id: "$items.name", qty: { $sum: "$items.qty" } } },
         { $sort: { qty: -1 } },
@@ -292,5 +309,88 @@ export const dailySalesDigest = {
       }),
     });
     return { affected: 1, detail: { orders: t0.orders, revenue: t0.revenue } };
+  },
+};
+
+/**
+ * Hourly safety net against Razorpay, on top of the webhooks and the 20-minute
+ * refund sync:
+ *
+ *  1. Every refund still "pending" (Refund initiated) is re-checked with
+ *     Razorpay, whatever its age, and moved to processed / failed from
+ *     Razorpay's answer — the app only ever shows what Razorpay reports.
+ *  2. Processed refunds from the last 10 days that still lack a bank reference
+ *     (RRN/ARN) are asked again, since Razorpay often adds it later.
+ *  3. Online orders stuck in pending_payment for more than 15 minutes are
+ *     reconciled: a payment Razorpay captured is honoured (order marked paid).
+ *     This job NEVER cancels anything — an unpaid order is left for the
+ *     30-minute expiry job, and when Razorpay can't be reached nothing changes.
+ */
+export const paymentRefundRecheck = {
+  key: "payment-refund-recheck",
+  title: "Hourly payment & refund re-check",
+  description:
+    "Re-checks every pending Razorpay refund and fills in bank references, and recovers online orders stuck in Pending Payment for 15+ minutes that Razorpay actually captured. Never cancels.",
+  schedule: "0 * * * *",
+  category: "operations",
+  defaultEnabled: true,
+  async handler({ params = {} } = {}) {
+    const pendingMinutes = params.pendingPaymentMinutes ?? 15;
+
+    const refunds = await syncPendingRefunds({ limit: params.refundLimit ?? 300, minAgeMs: 0 });
+
+    let referencesFilled = 0;
+    const refErrors = [];
+    const unreferenced = await Refund.find({
+      method: "razorpay",
+      status: "processed",
+      bankReference: null,
+      providerRefundId: t({ $ne: null }),
+      processedAt: t({ $gte: new Date(Date.now() - 10 * 24 * 60 * MS_MIN) }),
+    })
+      .sort({ processedAt: 1 })
+      .limit(50);
+    for (const r of unreferenced) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const after = await refreshBankReference(r);
+        if (after.bankReference) referencesFilled += 1;
+      } catch (err) {
+        refErrors.push({ id: r._id, message: err.message });
+      }
+    }
+
+    const stuck = await Order.find({
+      status: "pending_payment",
+      "payment.method": "online",
+      "payment.razorpayOrderId": t({ $ne: null }),
+      placedAt: t({ $lt: new Date(Date.now() - pendingMinutes * MS_MIN) }),
+    })
+      .sort({ placedAt: 1 })
+      .limit(params.orderLimit ?? 100)
+      .lean();
+    const outcome = { paid: 0, unpaid: 0, unknown: 0 };
+    for (const order of stuck) {
+      // reconcileWithGateway never cancels: it returns "paid" (and marks the
+      // order paid), "unpaid" or "unknown" (Razorpay unreachable).
+      // eslint-disable-next-line no-await-in-loop
+      const r = await reconcileWithGateway(order).catch(() => "unknown");
+      outcome[r] = (outcome[r] ?? 0) + 1;
+    }
+
+    logger.info(
+      { refundsChecked: refunds.checked, refundsSettled: refunds.settled, referencesFilled, ordersChecked: stuck.length, ...outcome },
+      "Hourly payment & refund re-check done.",
+    );
+    return {
+      affected: refunds.settled + outcome.paid + referencesFilled,
+      refundsChecked: refunds.checked,
+      refundsSettled: refunds.settled,
+      referencesFilled,
+      ordersChecked: stuck.length,
+      ordersRecovered: outcome.paid,
+      ordersUnreachable: outcome.unknown,
+      errors: refunds.errors.length + refErrors.length,
+    };
   },
 };

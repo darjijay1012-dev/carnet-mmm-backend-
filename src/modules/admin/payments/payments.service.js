@@ -64,11 +64,11 @@ export const summary = async ({ period = "30D" } = {}) => {
 
   const [periodAgg, monthAgg, prevMonthAgg, codPending, refundsAgg] = await Promise.all([
     Order.aggregate([
-      { $match: { placedAt: { $gte: since }, "payment.status": { $in: ["paid", "authorized"] } } },
+      { $match: { placedAt: { $gte: since }, "payment.status": { $in: ["paid", "authorized"] }, isTest: { $ne: true } } },
       { $group: { _id: null, v: { $sum: "$total" } } },
     ]),
     Order.aggregate([
-      { $match: { placedAt: { $gte: monthStart }, "payment.status": { $in: ["paid", "authorized"] } } },
+      { $match: { placedAt: { $gte: monthStart }, "payment.status": { $in: ["paid", "authorized"] }, isTest: { $ne: true } } },
       { $group: { _id: null, v: { $sum: "$total" } } },
     ]),
     Order.aggregate([
@@ -76,6 +76,7 @@ export const summary = async ({ period = "30D" } = {}) => {
         $match: {
           placedAt: { $gte: lastMonthStart, $lt: monthStart },
           "payment.status": { $in: ["paid", "authorized"] },
+          isTest: { $ne: true },
         },
       },
       { $group: { _id: null, v: { $sum: "$total" } } },
@@ -84,6 +85,7 @@ export const summary = async ({ period = "30D" } = {}) => {
       {
         $match: {
           "payment.method": "cod",
+          isTest: { $ne: true },
           status: { $nin: ["delivered", "cancelled"] },
         },
       },
@@ -129,7 +131,7 @@ export const methodBreakdown = async ({ period = "30D" } = {}) => {
   since.setDate(since.getDate() - days);
 
   const rows = await Order.aggregate([
-    { $match: { placedAt: { $gte: since }, status: { $ne: "cancelled" } } },
+    { $match: { placedAt: { $gte: since }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     // Group on the real instrument, not just online-vs-cod, so the mix shows
     // Card / UPI / Netbanking separately instead of calling everything UPI.
     {

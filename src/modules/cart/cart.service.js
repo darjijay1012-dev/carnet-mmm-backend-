@@ -7,6 +7,7 @@ import { evaluateCoupon } from "../coupon/coupon.service.js";
 import Cart from "./cart.model.js";
 import Address from "../address/address.model.js";
 import { deliveryFor, getStoreSettings, lineWeightKg } from "../admin/settings/storeSettings.js";
+import { buyableFilter, classifyCart, isTester } from "../testMode/testMode.service.js";
 
 // `sanitizeFilter: true` (config/database.js) wraps raw operator objects like
 // `{ $in: [...] }` in `$eq`, which breaks an `_id` lookup. mongoose.trusted()
@@ -80,10 +81,12 @@ export const resolveCartCoupon = async ({ code, userId, subtotal, lines }) => {
   }
 };
 
-const buildSummary = async (lines, appliedCouponCode, userId, state) => {
+const buildSummary = async (lines, appliedCouponCode, userId, state, { testOnly = false } = {}) => {
   const subtotal = lines.reduce((s, l) => s + l.lineTotal, 0);
   const weightKg = lines.reduce((s, l) => s + l.weightKg, 0);
-  const shipping = await deliveryFor({ subtotal, weightKg, state });
+  const priced = await deliveryFor({ subtotal, weightKg, state });
+  // Test Mode orders ship free, so ₹10 really costs ₹10 (placeOrder matches).
+  const shipping = testOnly ? { ...priced, delivery: 0, freeDelivery: true } : priced;
   const { delivery } = shipping;
 
   const { discount, code: coupon, notice } = await resolveCartCoupon({
@@ -118,7 +121,8 @@ const buildSummary = async (lines, appliedCouponCode, userId, state) => {
     total,
     deliveryBreakdown: shipping,
     currency: "INR",
-    estimatedDelivery: "Tomorrow by 8 PM",
+    // No delivery estimate here: it was a hardcoded "Tomorrow by 8 PM" for
+    // every address. The date is set per order by the admin (delivery ETA).
   };
 };
 
@@ -139,11 +143,13 @@ const hydrate = async (cart, { state } = {}) => {
   const lines = cart.items
     .map((i) => (byId[i.productId] ? buildLine(byId[i.productId], i, shipping) : null))
     .filter(Boolean);
+  const testOnly = lines.length > 0 && lines.every((l) => byId[l.productId]?.isTest);
   const summary = await buildSummary(
     lines,
     cart.appliedCouponCode,
     cart.userId,
     state === undefined ? (defaultAddress?.state ?? null) : state,
+    { testOnly },
   );
 
   // The saved coupon no longer applies: remove it for real. Leaving it on the
@@ -163,7 +169,7 @@ const hydrate = async (cart, { state } = {}) => {
 export const getCart = async (userId) => hydrate(await getOrCreateCart(userId));
 
 export const addItem = async (userId, { productId, variantId = null, qty }) => {
-  const product = await Product.findOne({ _id: productId, isActive: true }).lean();
+  const product = await Product.findOne({ _id: productId, ...(await buyableFilter(userId)) }).lean();
   if (!product) throw ApiError.notFound("PRODUCT_NOT_FOUND");
   if (variantId && !product.variants.some((v) => v._id === variantId)) {
     throw ApiError.badRequest("VARIANT_NOT_FOUND", "Variant does not exist for this product");
@@ -173,6 +179,13 @@ export const addItem = async (userId, { productId, variantId = null, qty }) => {
   if (qty > stock) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${stock} in stock`);
 
   const cart = await getOrCreateCart(userId);
+  // Only a tester can reach a test product, so this costs nothing for everyone else.
+  if (product.isTest || (cart.items.length && (await isTester(userId)))) {
+    const inCart = cart.items.length
+      ? await Product.find({ _id: idIn(cart.items.map((i) => i.productId)) }).select("isTest").lean()
+      : [];
+    if (product.isTest || inCart.some((p) => p.isTest)) classifyCart([...inCart, product]);
+  }
   const existing = cart.items.find(
     (i) => i.productId === productId && i.variantId === variantId,
   );

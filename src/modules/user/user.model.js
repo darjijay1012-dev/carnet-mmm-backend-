@@ -25,15 +25,13 @@ const pushTokenSchema = new Schema(
 const userSchema = new Schema(
   {
     _id: { type: String, default: newUserId },
-    // Email is the identity. A user proves who they are either with a code sent
-    // here or with the password they set (which itself was only accepted after
-    // the address was verified by a code).
+    // Email is the identity. A user proves who they are with a one-time code
+    // sent here — customer auth is email OTP only.
     email: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
     emailVerified: { type: Boolean, default: false },
-    // argon2id hash. `select: false` keeps it out of every query that does not
-    // ask for it with `+passwordHash`, so no list/export/admin mapper can leak
-    // it by accident. Null for accounts created before passwords existed —
-    // those still sign in by email code, or set one via "Forgot password".
+    // RETIRED: customer passwords were removed (email OTP only). Hashes stored
+    // while they existed are kept, never read, and `select: false` keeps them
+    // out of every query. Nothing writes this field any more.
     passwordHash: { type: String, default: null, select: false },
     // Non-secret twin of passwordHash, so profiles can say whether a password
     // exists without ever loading the hash.

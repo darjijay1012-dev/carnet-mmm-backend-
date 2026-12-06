@@ -6,7 +6,7 @@ import { connectDatabase, disconnectDatabase } from "./config/database.js";
 import { runIndexMigrations } from "./config/indexMigrations.js";
 import { closeRedis, getRedis } from "./config/redis.js";
 import { startScheduler, stopScheduler } from "./services/scheduler.service.js";
-import { ensureReviewerAccount } from "./services/reviewerAccount.service.js";
+import { migrateReviewerAccount } from "./modules/testMode/testMode.service.js";
 
 const server = http.createServer(app);
 
@@ -44,8 +44,9 @@ process.on("uncaughtException", (err) => {
     await connectDatabase();
     // Repairs indexes production never auto-builds (autoIndex is off there).
     await runIndexMigrations();
-    // Play review login. Logged, not fatal: a failure here must not take the API down.
-    await ensureReviewerAccount().catch((err) => logger.error({ err }, "Reviewer account setup failed"));
+    // One-time move of the old REVIEWER_EMAIL / REVIEWER_OTP login into admin
+    // Test Mode test accounts. Logged, not fatal: must not take the API down.
+    await migrateReviewerAccount().catch((err) => logger.error({ err }, "Reviewer login migration failed"));
     getRedis(); // initialise (no-op if disabled)
     // Cron jobs (src/jobs/). Awaited because scheduling now reads each job's
     // enabled flag and schedule override from the database.

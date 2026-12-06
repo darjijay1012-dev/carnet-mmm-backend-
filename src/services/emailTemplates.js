@@ -41,6 +41,19 @@ const OTP_NOTE = `You are receiving this because someone used this address on ${
 
 const hi = (name) => (name ? `Hi ${esc(name)},` : "Hi,");
 
+/** HTML fragment → plain text, for the text/plain part. */
+const plain = (html) =>
+  String(html ?? "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+
+/** Order lines carry unitPrice/lineTotal; older callers pass price. */
+const lineAmount = (i) => i.lineTotal ?? (i.price ?? i.unitPrice ?? 0) * (i.qty ?? 1);
+
 /* ── Sign-in and account ─────────────────────────────────────────────── */
 
 export const otpLogin = ({ code, ttlMinutes }) => ({
@@ -74,43 +87,6 @@ export const otpSignup = ({ code, ttlMinutes, name }) => ({
      ${codeBlock(code, ttlMinutes)}
      ${subtle("Enter this code in the app to finish creating your account.")}`,
     { preheader: `${code} — expires in ${ttlMinutes} minutes`, note: OTP_NOTE },
-  ),
-});
-
-export const otpPasswordReset = ({ code, ttlMinutes }) => ({
-  subject: `${code} is your ${BRAND} password reset code`,
-  text: textBody([
-    `Your ${BRAND} password reset code is ${code}.`,
-    ``,
-    `It expires in ${ttlMinutes} minutes.`,
-    `If you didn't ask to reset your password, ignore this email — your password has not changed.`,
-  ]),
-  html: layout(
-    "Reset your password",
-    `${codeBlock(code, ttlMinutes)}
-     ${subtle("Enter this code in the app to choose a new password.")}`,
-    {
-      preheader: `${code} — expires in ${ttlMinutes} minutes`,
-      note: "If you didn't ask to reset your password, ignore this email — your password has not changed.",
-    },
-  ),
-});
-
-export const passwordChanged = ({ name }) => ({
-  subject: `Your ${BRAND} password was changed`,
-  text: textBody([
-    hi(name),
-    ``,
-    `Your ${BRAND} password was just changed.`,
-    ``,
-    `If this wasn't you, reset it immediately from the app and contact us on ${STORE.phone}.`,
-  ]),
-  html: layout(
-    "Your password was changed",
-    `${p(hi(name))}
-     ${p("Your password was just changed. You can keep using the app as normal.")}
-     ${subtle(`If this wasn't you, reset it from the app straight away and call us on <a href="tel:${STORE.phone.replace(/\s/g, "")}" style="color:${NAVY};">${esc(STORE.phone)}</a>.`)}`,
-    { preheader: "Your password was just changed." },
   ),
 });
 
@@ -163,14 +139,17 @@ export const orderConfirmation = ({
       )
     : "";
 
+  // "Placed", not "confirmed": the store confirms the order as a separate
+  // step (with its own notification), so calling it confirmed here would
+  // make the later "Order confirmed" message look like a duplicate.
   return {
-    subject: `Order ${orderNumber} confirmed — ${BRAND}`,
+    subject: `Order ${orderNumber} placed — ${BRAND}`,
     text: textBody([
-      hi(name),
+      hi(name).replace(/&amp;/g, "&"),
       ``,
-      `Your order ${orderNumber} is confirmed.`,
+      `Thank you for your order. Order ${orderNumber} has been placed.`,
       ``,
-      ...items.map((i) => `  ${i.name} × ${i.qty ?? 1} — ${inr((i.price ?? 0) * (i.qty ?? 1))}`),
+      ...items.map((i) => `  ${i.name} × ${i.qty ?? 1} — ${inr(lineAmount(i))}`),
       ``,
       subtotal != null ? `Subtotal: ${inr(subtotal)}` : "",
       delivery != null ? `Delivery: ${delivery > 0 ? inr(delivery) : "Free"}` : "",
@@ -181,12 +160,12 @@ export const orderConfirmation = ({
       paidLine,
     ].filter((l) => l !== "")),
     html: layout(
-      "Your order is confirmed",
+      "Thank you for your order",
       `${p(hi(name))}
-       ${p(`Order <strong style="color:${NAVY};">${esc(orderNumber)}</strong> is confirmed. ${esc(paidLine)}`)}
+       ${p(`Order <strong style="color:${NAVY};">${esc(orderNumber)}</strong> has been placed. ${esc(paidLine)} We'll let you know as soon as it's confirmed.`)}
        ${orderTable({ items, subtotal, delivery, discount, couponCode, gst, gstRate, total })}
        ${addressHtml}`,
-      { preheader: `Order ${orderNumber} confirmed · ${total != null ? inr(total) : ""}` },
+      { preheader: `Order ${orderNumber} placed · ${total != null ? inr(total) : ""}` },
     ),
   };
 };
@@ -218,9 +197,9 @@ const orderStatusMail = ({
   subject: `${heading} — order ${orderNumber}`,
   text: textBody(
     [
-      hi(name),
+      plain(hi(name)),
       ``,
-      lead,
+      plain(lead),
       ``,
       ...items.map((i) => `  ${i.name} × ${i.qty ?? 1}`),
       ``,
@@ -274,34 +253,46 @@ export const orderCancelled = (o) =>
     lead: `Order <strong style="color:${NAVY};">${esc(o.orderNumber)}</strong> has been cancelled${o.reason ? ` — ${esc(o.reason)}` : ""}.`,
     extraHtml: subtle(
       o.refundExpected
-        ? "Any amount you paid is being refunded to the original payment method. Banks usually take 5–7 working days to show it."
+        ? "A refund of the amount you paid has been initiated to your original payment method. Once Razorpay processes it, it usually reaches your bank in 5–7 working days. We'll email you when it's processed."
         : "Nothing has been charged for this order.",
     ),
     extraText: [
       ``,
       o.refundExpected
-        ? "Any amount you paid is being refunded to the original payment method (5–7 working days)."
+        ? "A refund of the amount you paid has been initiated to your original payment method. Once Razorpay processes it, it usually reaches your bank in 5–7 working days."
         : "Nothing has been charged for this order.",
     ],
   });
 
-export const refundProcessed = ({ name, orderNumber, amount, method }) => ({
-  subject: `Refund sent for order ${orderNumber}`,
-  text: textBody([
-    hi(name),
-    ``,
-    `We've sent a refund of ${inr(amount)} for order ${orderNumber}.`,
-    ``,
-    `It goes back to ${method ?? "the original payment method"}. Banks usually take 5–7 working days to show it.`,
-  ]),
-  html: layout(
-    "Your refund is on its way",
-    `${p(hi(name))}
-     ${p(`We've sent a refund of <strong style="color:${NAVY};">${inr(amount)}</strong> for order <strong style="color:${NAVY};">${esc(orderNumber)}</strong>.`)}
-     ${subtle(`It goes back to ${esc(method ?? "the original payment method")}. Banks usually take 5–7 working days to show it.`)}`,
-    { preheader: `${inr(amount)} refunded for ${orderNumber}` },
-  ),
-});
+/**
+ * A refund has been processed. For Razorpay that means Razorpay has sent it to
+ * the customer's bank — it reaches them in 5–7 working days — so this never
+ * says the money has been received. `manual` = sent by the store by UPI /
+ * bank transfer (COD orders). `bankReference` = RRN/ARN or the transfer UTR.
+ */
+export const refundProcessed = ({ name, orderNumber, amount, manual = false, bankReference = null }) => {
+  const lead = manual
+    ? `We've sent your refund of ${inr(amount)} for order ${orderNumber} to your bank account.`
+    : `Razorpay has processed your refund of ${inr(amount)} for order ${orderNumber}.`;
+  const timing = manual
+    ? "It may take up to 3 working days to reflect in your account."
+    : "It goes back to your original payment method and usually reaches your bank in 5–7 working days.";
+  const refLine = bankReference
+    ? `Bank reference: ${bankReference}. If the amount hasn't reflected by then, share this reference with your bank.`
+    : "";
+  return {
+    subject: `Refund processed for order ${orderNumber}`,
+    text: textBody([hi(name).replace(/&amp;/g, "&"), ``, lead, ``, timing, ...(refLine ? [``, refLine] : [])]),
+    html: layout(
+      "Your refund has been processed",
+      `${p(hi(name))}
+     ${p(esc(lead).replace(esc(inr(amount)), `<strong style="color:${NAVY};">${esc(inr(amount))}</strong>`))}
+     ${subtle(esc(timing))}
+     ${refLine ? subtle(esc(refLine)) : ""}`,
+      { preheader: `Refund of ${inr(amount)} processed for ${orderNumber}` },
+    ),
+  };
+};
 
 /* ── Support ─────────────────────────────────────────────────────────── */
 

@@ -6,7 +6,7 @@ import Product from "../product/product.model.js";
 import User from "../user/user.model.js";
 import { getStoreSettings } from "../admin/settings/storeSettings.js";
 import { createAdminNotification } from "../admin/notifications/notifications.service.js";
-import { createRefund, fetchRefund } from "../../services/razorpay.service.js";
+import { createRefund, fetchRefund, gatewayFor } from "../../services/razorpay.service.js";
 import {
   assignAwb,
   createReturnShipment,
@@ -17,8 +17,9 @@ import {
 } from "../../services/shiprocket.service.js";
 import { COURIER_KEYS } from "../../services/couriers.js";
 import { currentStatus } from "./shipping.service.js";
-import { notifyReturnStatus } from "./orderNotify.js";
+import { notifyRefundUpdate, notifyReturnStatus } from "./orderNotify.js";
 import { RETURN_STATUS_LABELS, returnLabel } from "./returns.controller.js";
+import { addWorkingDays, bankReferenceFromRazorpay } from "./refundView.js";
 
 /**
  * Return + refund lifecycle. The admin panel, the Razorpay and Shiprocket
@@ -105,6 +106,12 @@ const returnedLines = (ret, order) =>
 export const bookShiprocketPickup = async (ret, order) => {
   assertStatus(ret, ["approved"], "book a pickup for");
   if (ret.pickup?.awb) throw ApiError.conflict("PICKUP_EXISTS", `Pickup already booked (AWB ${ret.pickup.awb})`);
+  if (order?.isTest) {
+    throw ApiError.badRequest(
+      "TEST_ORDER_NOT_SHIPPABLE",
+      "This is a Test Mode order: no real courier is booked. Use “Mark picked up” / “Mark received” instead.",
+    );
+  }
   if (!(await getCredentials())) {
     throw ApiError.badRequest(
       "SHIPROCKET_NOT_CONFIGURED",
@@ -298,8 +305,10 @@ export const issueRefund = async (
   order,
   { amount, method, reference = null, reason = null, returnId = null, idempotencyKey = null },
 ) => {
+  // A failed attempt doesn't count: the same key must be able to try again,
+  // or a refund Razorpay rejected could never be retried.
   if (idempotencyKey) {
-    const prior = await Refund.findOne({ idempotencyKey });
+    const prior = await Refund.findOne({ idempotencyKey, status: t({ $ne: "failed" }) });
     if (prior) return { doc: prior, settled: false };
   }
   amount = round2(Number(amount));
@@ -324,6 +333,7 @@ export const issueRefund = async (
   if (method === "razorpay") {
     const rzp = await createRefund({
       paymentId: order.payment.razorpayPaymentId,
+      gateway: gatewayFor(order),
       amountInPaise: Math.round(amount * 100),
       notes: { orderNumber: order.orderNumber, ...(returnId ? { returnId } : {}), ...(reason ? { reason } : {}) },
     });
@@ -342,21 +352,35 @@ export const issueRefund = async (
     reference,
     reason,
     idempotencyKey,
-    expectedBy: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    // Razorpay usually processes within hours; the bank then takes 5–7
+    // working days. Re-set from processedAt once Razorpay processes it.
+    expectedBy: addWorkingDays(new Date(), 7),
+    statusCheckedAt: method === "razorpay" ? new Date() : null,
   });
   logger.info({ refundId: doc._id, orderId: order._id, method, status }, "refund created");
   return { doc, settled: status === "processed" };
 };
 
-/** Mark a refund processed and finish whatever it was paying for. Idempotent. */
-export const settleRefund = async (refundDoc) => {
+/**
+ * Mark a refund processed and finish whatever it was paying for. Idempotent.
+ * "Processed" is Razorpay's word for "sent to the customer's bank" — the
+ * customer is told it reaches their bank in 5–7 working days, never that it
+ * has arrived. `bankReference` is the RRN/ARN from Razorpay, when known.
+ */
+export const settleRefund = async (refundDoc, { bankReference = null } = {}) => {
   const refund = refundDoc.save ? refundDoc : await Refund.findById(refundDoc._id);
-  if (refund.status !== "processed") {
+  const transitioned = refund.status !== "processed";
+  if (transitioned) {
     refund.status = "processed";
     refund.processedAt = new Date();
     refund.failureReason = null;
-    await refund.save();
+    if (refund.method === "razorpay") {
+      refund.expectedBy = addWorkingDays(refund.processedAt, 7);
+      refund.statusCheckedAt = new Date();
+    }
   }
+  if (bankReference && refund.bankReference !== bankReference) refund.bankReference = bankReference;
+  if (transitioned || refund.isModified?.("bankReference")) await refund.save();
 
   const order = await Order.findById(refund.orderId);
   if (order && (await refundedSoFar(order._id)) >= order.total - 0.01 && order.payment.status !== "refunded") {
@@ -369,8 +393,14 @@ export const settleRefund = async (refundDoc) => {
   if (refund.returnId) {
     const ret = await Return.findById(refund.returnId);
     if (ret && ret.status !== "refunded") {
-      await setReturnStatus(ret, order, "refunded", { extra: { amount: refund.amount } });
+      await setReturnStatus(ret, order, "refunded", {
+        extra: { amount: refund.amount, method: refund.method, bankReference: refund.bankReference ?? null },
+      });
     }
+  } else if (transitioned && order) {
+    // A cancellation refund has no return to carry the message: tell the
+    // customer here that Razorpay has processed it.
+    await notifyRefundUpdate(order, refund, "processed");
   }
   return refund;
 };
@@ -392,6 +422,8 @@ export const failRefund = async (refundDoc, reason) => {
       await setReturnStatus(ret, order, back, { note: `Refund failed: ${refund.failureReason}`, notify: false });
     }
   }
+  // "Refund delayed — our team is on it": honest, and the admin is alerted below.
+  if (order) await notifyRefundUpdate(order, refund, "failed");
   alertAdmin(
     `Refund failed on #${order?.orderNumber ?? refund.orderId}`,
     `₹${refund.amount}: ${refund.failureReason}. Retry it from the Returns page.`,
@@ -401,23 +433,58 @@ export const failRefund = async (refundDoc, reason) => {
   return refund;
 };
 
-/** Ask Razorpay where a pending refund is, and apply the answer. */
+/**
+ * Ask Razorpay where a pending refund is, and apply the answer. Razorpay's
+ * refund status is the source of truth: pending stays "Refund initiated",
+ * processed settles it, failed hands it back to the admin. Every check is
+ * stamped on statusCheckedAt.
+ */
 export const syncRefund = async (refundDoc) => {
   if (refundDoc.method !== "razorpay" || refundDoc.status !== "pending" || !refundDoc.providerRefundId) return refundDoc;
   const order = await Order.findById(refundDoc.orderId).lean();
-  const rzp = await fetchRefund({ paymentId: order?.payment?.razorpayPaymentId, refundId: refundDoc.providerRefundId });
-  if (rzp?.status === "processed") return settleRefund(refundDoc);
-  if (rzp?.status === "failed") return failRefund(refundDoc, rzp?.error_description ?? null);
-  return refundDoc;
+  const rzp = await fetchRefund({
+    paymentId: order?.payment?.razorpayPaymentId,
+    refundId: refundDoc.providerRefundId,
+    gateway: gatewayFor(order),
+  });
+  const doc = refundDoc.save ? refundDoc : await Refund.findById(refundDoc._id);
+  doc.statusCheckedAt = new Date();
+  if (rzp?.status === "processed") return settleRefund(doc, { bankReference: bankReferenceFromRazorpay(rzp) });
+  if (rzp?.status === "failed") return failRefund(doc, rzp?.error_description ?? null);
+  await doc.save();
+  return doc;
+};
+
+/**
+ * Processed Razorpay refunds often get their RRN/ARN only after a while. Ask
+ * again so the customer can quote it to their bank. Never throws.
+ */
+export const refreshBankReference = async (refundDoc) => {
+  if (refundDoc.method !== "razorpay" || refundDoc.status !== "processed" || refundDoc.bankReference) return refundDoc;
+  if (!refundDoc.providerRefundId) return refundDoc;
+  const order = await Order.findById(refundDoc.orderId).lean();
+  const rzp = await fetchRefund({
+    paymentId: order?.payment?.razorpayPaymentId,
+    refundId: refundDoc.providerRefundId,
+    gateway: gatewayFor(order),
+  });
+  const doc = refundDoc.save ? refundDoc : await Refund.findById(refundDoc._id);
+  doc.statusCheckedAt = new Date();
+  const ref = bankReferenceFromRazorpay(rzp);
+  if (ref) doc.bankReference = ref;
+  await doc.save();
+  return doc;
 };
 
 /** Cron fallback for a missed or unconfigured refund webhook. */
-export const syncPendingRefunds = async ({ limit = 100 } = {}) => {
+export const syncPendingRefunds = async ({ limit = 100, minAgeMs = 2 * 60 * 1000 } = {}) => {
   const pending = await Refund.find({
     method: "razorpay",
     status: "pending",
     providerRefundId: t({ $ne: null }),
-    createdAt: t({ $lte: new Date(Date.now() - 2 * 60 * 1000) }),
+    // A just-created refund is skipped by the frequent sync (its webhook is
+    // probably on the way); the hourly re-check passes 0 and checks them all.
+    ...(minAgeMs > 0 ? { createdAt: t({ $lte: new Date(Date.now() - minAgeMs) }) } : {}),
   })
     .sort({ createdAt: 1 })
     .limit(limit);
@@ -438,7 +505,7 @@ export const syncPendingRefunds = async ({ limit = 100 } = {}) => {
 /** Refund the returned items. Moves the return to Refund Initiated / Refunded. */
 export const refundReturn = async (ret, order, { amount, method, reference, idempotencyKey }) => {
   if (idempotencyKey) {
-    const prior = await Refund.findOne({ idempotencyKey });
+    const prior = await Refund.findOne({ idempotencyKey, status: t({ $ne: "failed" }) });
     if (prior) return prior;
   }
   assertStatus(ret, REFUNDABLE_RETURN_STATUSES, "refund");
@@ -453,7 +520,7 @@ export const refundReturn = async (ret, order, { amount, method, reference, idem
   // Instant (manual) refunds skip the "initiated" message and go straight to "refunded".
   await setReturnStatus(ret, order, "received", {
     notify: !settled,
-    extra: { amount: doc.amount },
+    extra: { amount: doc.amount, method: doc.method },
     note: doc.method === "manual" ? `Manual refund${doc.reference ? ` · ref ${doc.reference}` : ""}` : "Razorpay refund",
   });
   if (settled) await settleRefund(doc);
@@ -475,6 +542,7 @@ export default {
   settleRefund,
   failRefund,
   syncRefund,
+  refreshBankReference,
   syncPendingRefunds,
   refundReturn,
 };

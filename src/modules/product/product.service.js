@@ -1,7 +1,6 @@
 import mongoose from "mongoose";
 import ApiError from "../../utils/ApiError.js";
 import {
-  buildCursorPage,
   decodeCursor,
   encodeCursor,
 } from "../../utils/pagination.js";
@@ -12,6 +11,7 @@ import {
 const trusted = (op) => mongoose.trusted(op);
 import Product from "./product.model.js";
 import Category from "../category/category.model.js";
+import { buyableFilter, getTestProductCards, isTester } from "../testMode/testMode.service.js";
 
 const toCard = (p) => ({
   id: p._id,
@@ -79,6 +79,26 @@ const buildFilter = (q) => {
   return filter;
 };
 
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Fallback for a search the text index can't answer: Mongo `$text` matches
+ * whole words only, so "rey" or "clas" found nothing although Reynolds and
+ * Classmate exist. Every typed word must start a word of the name, brand or a
+ * tag (case-insensitive).
+ */
+const prefixFilter = (q) => {
+  const filter = buildFilter({ ...q, q: undefined });
+  const words = String(q.q).trim().split(/\s+/).filter(Boolean).slice(0, 6);
+  if (words.length) {
+    filter.$and = words.map((w) => {
+      const rx = new RegExp(`(^|[^a-z0-9])${escapeRegex(w)}`, "i");
+      return { $or: [{ name: rx }, { brand: rx }, { tags: rx }] };
+    });
+  }
+  return filter;
+};
+
 const buildFacets = async (baseFilter) => {
   const [brands, ratings, prices] = await Promise.all([
     Product.aggregate([
@@ -120,20 +140,38 @@ const buildFacets = async (baseFilter) => {
 };
 
 export const listProducts = async (q) => {
-  const filter = buildFilter(q);
+  let filter = buildFilter(q);
+  // Offset cursor. Results are ordered by sales / price / rating / date / text
+  // score, so the old `_id > last._id` cursor dropped every product whose _id
+  // was lower than the last one on the page (whatever its sort position) and
+  // could repeat others. Every sort ends with an `_id` tiebreak, so the order
+  // is deterministic and skip() is stable. The cursor stays opaque to clients.
   const cursor = decodeCursor(q.cursor);
-  if (cursor?._id) filter._id = trusted({ $gt: cursor._id });
+  const offset = Number.isInteger(cursor?.offset) && cursor.offset > 0 ? cursor.offset : 0;
 
-  const sort = q.q ? { score: { $meta: "textScore" }, _id: 1 } : sortStage(q.sort);
-  const projection = q.q ? { score: { $meta: "textScore" } } : undefined;
+  // A search with no whole-word hits switches to prefix matching; the cursor
+  // remembers that so later pages use the same query.
+  let prefix = Boolean(q.q) && cursor?.m === "prefix";
+  if (q.q && !prefix && offset === 0 && !(await Product.exists(filter))) prefix = true;
+  if (prefix) filter = prefixFilter(q);
+  const textRanked = Boolean(q.q) && !prefix;
 
-  const fetch = Product.find(filter, projection).sort(sort).limit(q.limit + 1).lean();
-  const [docs, facets] = await Promise.all([fetch, buildFacets(buildFilter(q))]);
-  const { data, page } = buildCursorPage(docs, q.limit);
+  const sort = textRanked ? { score: { $meta: "textScore" }, _id: 1 } : sortStage(q.sort);
+  const projection = textRanked ? { score: { $meta: "textScore" } } : undefined;
+
+  const fetch = Product.find(filter, projection).sort(sort).skip(offset).limit(q.limit + 1).lean();
+  const [docs, facets] = await Promise.all([fetch, buildFacets(prefix ? prefixFilter(q) : buildFilter(q))]);
+  const hasMore = docs.length > q.limit;
+  const data = hasMore ? docs.slice(0, q.limit) : docs;
+  const page = {
+    cursor: hasMore ? encodeCursor({ offset: offset + data.length, ...(prefix ? { m: "prefix" } : {}) }) : null,
+    hasMore,
+    limit: q.limit,
+  };
   return { data: data.map(toCard), page, facets };
 };
 
-export const collections = async () => {
+export const collections = async (user = null) => {
   const groups = [
     { key: "best_sellers", title: "Best Sellers", filter: { isActive: true }, sort: { salesCount: -1 } },
     { key: "new_arrivals", title: "New Arrivals", filter: { isActive: true, isNew: true }, sort: { createdAt: -1 } },
@@ -150,11 +188,18 @@ export const collections = async () => {
       return { key: g.key, title: g.title, products: docs.map(toCard) };
     }),
   );
+  // Test Mode: a tester finds the hidden ₹10 / ₹20 products at the front of the
+  // first home row, with no app change. Nobody else is affected.
+  if (await isTester(user)) {
+    const tests = await getTestProductCards();
+    if (tests.length) results[0].products = [...tests.map(toCard), ...results[0].products];
+  }
   return { collections: results };
 };
 
-export const getProduct = async (id) => {
-  const p = await Product.findOne({ $or: [{ _id: id }, { slug: id }], isActive: true }).lean();
+export const getProduct = async (id, user = null) => {
+  const visible = await buyableFilter(user);
+  const p = await Product.findOne({ $and: [{ $or: [{ _id: id }, { slug: id }] }, visible] }).lean();
   if (!p) throw ApiError.notFound("PRODUCT_NOT_FOUND");
 
   const category = p.categoryId ? await Category.findById(p.categoryId).lean() : null;

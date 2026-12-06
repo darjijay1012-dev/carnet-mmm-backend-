@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import logger from "../../config/logger.js";
+import ApiError from "../../utils/ApiError.js";
 import { getStoreSettings } from "../admin/settings/storeSettings.js";
 import { createAdminNotification } from "../admin/notifications/notifications.service.js";
 import User from "../user/user.model.js";
@@ -68,6 +69,13 @@ const customerEmail = async (order) =>
  * @returns the updated order document.
  */
 export const shipOrder = async (order, { force = false } = {}) => {
+  // Test Mode orders never reach a real courier; move them along by status.
+  if (order.isTest) {
+    throw ApiError.badRequest(
+      "TEST_ORDER_NOT_SHIPPABLE",
+      "This is a Test Mode order. It is never booked on Shiprocket — change its status by hand to test the flow.",
+    );
+  }
   const { shipping } = await getStoreSettings();
   order.shipment = order.shipment ?? {};
 
@@ -111,6 +119,7 @@ export const shipOrder = async (order, { force = false } = {}) => {
  */
 export const autoShip = async (order, event) => {
   try {
+    if (order.isTest) return; // Test Mode orders are never shipped
     const { shipping } = await getStoreSettings();
     if (!shipping.shiprocketEnabled || shipping.autoCreateOn === "off") return;
     // "placed" stores also book on confirm if placement booking was missed.

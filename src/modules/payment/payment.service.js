@@ -3,12 +3,19 @@ import ApiError from "../../utils/ApiError.js";
 import Order, { Refund } from "../order/order.model.js";
 import Cart from "../cart/cart.model.js";
 import Product from "../product/product.model.js";
-import { verifySignature, fetchPaymentMethod } from "../../services/razorpay.service.js";
+import {
+  verifySignature,
+  gatewayFor,
+  ensureCaptured,
+  findPaidPayment,
+  isUnknownToGateway,
+} from "../../services/razorpay.service.js";
 import logger from "../../config/logger.js";
 import { sendOrderConfirmationEmail } from "../order/orderEmail.js";
 import { autoShip } from "../order/shipping.service.js";
 import { enqueue } from "../notification/notification.service.js";
 import { releaseCouponUsage } from "../coupon/coupon.service.js";
+import { inr } from "../order/refundView.js";
 
 const advanceTimeline = (order, code, label) => {
   const entry = order.timeline.find((t) => t.code === code);
@@ -74,12 +81,13 @@ export const markOrderPaid = async ({ razorpayOrderId, razorpayPaymentId, razorp
     return { order: await Order.findOne({ "payment.razorpayOrderId": razorpayOrderId }), marked: false };
   }
 
-  // Record what the customer actually paid with, so the admin can show "Card"
-  // or "UPI" instead of guessing. Best effort and after the fact: the order is
-  // already paid and must not be held up by a label lookup.
-  if (razorpayPaymentId && !order.payment.gatewayMethod) {
-    const gatewayMethod = await fetchPaymentMethod(razorpayPaymentId);
-    if (gatewayMethod) {
+  // Capture the payment if the account left it at `authorized` (refunds need a
+  // captured payment), and record what the customer actually paid with, so the
+  // admin can show "Card" or "UPI" instead of guessing. Best effort and after
+  // the fact: the order is already paid and must not be held up by either.
+  if (razorpayPaymentId) {
+    const gatewayMethod = (await ensureCaptured(razorpayPaymentId, gatewayFor(order)))?.method;
+    if (gatewayMethod && !order.payment.gatewayMethod) {
       order.payment.gatewayMethod = gatewayMethod;
       await Order.updateOne(
         { _id: order._id },
@@ -94,9 +102,9 @@ export const markOrderPaid = async ({ razorpayOrderId, razorpayPaymentId, razorp
   if (order.status === "pending_payment" || order.status === "cancelled") {
     if (order.status === "cancelled") {
       logger.warn({ orderId: order._id }, "Payment captured for an order already expired; reviving it.");
-      order.cancelReason = null;
       // The expiry put the stock back; take it out again for the revived order.
       await adjustStock(order, -1);
+      order.cancelReason = null;
     }
     order.status = "placed";
   }
@@ -108,14 +116,50 @@ export const markOrderPaid = async ({ razorpayOrderId, razorpayPaymentId, razorp
   enqueue({
     userId: order.userId,
     type: "payment_success",
-    title: `Payment received for #${order.orderNumber}`,
-    body: `We've received ₹${order.total}. Your order is being prepared.`,
+    // The one "order placed" message for an online order: it is sent only
+    // once the money is actually in, so it can say so plainly.
+    title: `Order #${order.orderNumber} placed`,
+    body: `Payment of ${inr(order.total)} received for order #${order.orderNumber}. Thank you for shopping with Carnet MMM — we'll let you know once your order is confirmed.`,
+    payload: { orderId: order._id, orderNumber: order.orderNumber, amount: order.total },
     deepLink: `/order/${order._id}`,
     iconKey: "check",
     tintKey: "success",
   }).catch(() => {});
 
   return { order, marked: true };
+};
+
+/**
+ * Ask Razorpay whether an unpaid-looking online order was in fact paid, and if
+ * so mark it paid. The safety net for the app dying between "payment
+ * succeeded" and its verify call while the webhook is missing or late —
+ * without it that customer's order would be cancelled with their money taken.
+ *
+ * Returns "paid" (it was, and is now marked so), "unpaid" (Razorpay has no
+ * payment for it), or "unknown" (Razorpay could not be asked; do not cancel).
+ */
+export const reconcileWithGateway = async (order) => {
+  const razorpayOrderId = order?.payment?.razorpayOrderId;
+  if (order?.payment?.method !== "online" || !razorpayOrderId) return "unpaid";
+  let paid;
+  try {
+    paid = await findPaidPayment(razorpayOrderId, gatewayFor(order));
+  } catch (err) {
+    if (isUnknownToGateway(err)) return "unpaid";
+    logger.warn({ err, orderId: order._id }, "Could not check the payment with Razorpay");
+    return "unknown";
+  }
+  if (!paid) return "unpaid";
+  logger.warn(
+    { orderId: order._id, paymentId: paid.id },
+    "Found a payment Razorpay took but the app never confirmed; marking the order paid.",
+  );
+  await markOrderPaid({
+    razorpayOrderId,
+    razorpayPaymentId: paid.id,
+    paidAt: paid.created_at ? new Date(paid.created_at * 1000) : new Date(),
+  });
+  return "paid";
 };
 
 export const verifyPayment = async (userId, body) => {
@@ -129,6 +173,7 @@ export const verifyPayment = async (userId, body) => {
     orderId: body.razorpayOrderId,
     paymentId: body.razorpayPaymentId,
     signature: body.razorpaySignature,
+    gateway: gatewayFor(order),
   });
   if (!ok) throw ApiError.badRequest("INVALID_SIGNATURE", "Payment signature invalid");
 
@@ -188,6 +233,16 @@ const restoreCart = async (order) => {
  * restores the cart. Only ever touches an order that is still unpaid.
  */
 export const cancelPayment = async (userId, { orderId, reason }) => {
+  // The sheet can report "cancelled" for a payment that actually went through
+  // (app killed mid-redirect, UPI app returning late). Check before cancelling;
+  // if Razorpay cannot be reached, cancel as before — a late payment.captured
+  // webhook still revives the order.
+  const unpaid = await Order.findOne({ _id: orderId, userId, status: "pending_payment" }).lean();
+  if (unpaid && (await reconcileWithGateway(unpaid)) === "paid") {
+    const paid = await Order.findById(orderId).lean();
+    return { order: { id: paid._id, status: paid.status, paymentStatus: paid.payment?.status }, restored: false };
+  }
+
   const order = await Order.findOneAndUpdate(
     {
       _id: orderId,

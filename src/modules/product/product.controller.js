@@ -6,12 +6,12 @@ export const list = asyncHandler(async (req, res) => {
   return ok(res, await svc.listProducts(req.validatedQuery));
 });
 
-export const collections = asyncHandler(async (_req, res) => {
-  return ok(res, await svc.collections());
+export const collections = asyncHandler(async (req, res) => {
+  return ok(res, await svc.collections(req.user));
 });
 
 export const detail = asyncHandler(async (req, res) => {
-  return ok(res, await svc.getProduct(req.params.id));
+  return ok(res, await svc.getProduct(req.params.id, req.user));
 });
 
 export const related = asyncHandler(async (req, res) => {

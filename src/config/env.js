@@ -21,6 +21,10 @@ const envSchema = z.object({
   JWT_AUDIENCE: z.string().default("carnet-app"),
   JWT_ACCESS_TTL: z.coerce.number().int().positive().default(900),
   JWT_REFRESH_TTL: z.coerce.number().int().positive().default(2592000),
+  // How long an admin stays signed in after logging in (seconds). Default 2
+  // days: the panel keeps the session alive in the background for this long,
+  // then asks for the password again.
+  ADMIN_SESSION_TTL: z.coerce.number().int().positive().default(172800),
   JWT_PRIVATE_KEY: z.string().optional(),
   JWT_PUBLIC_KEY: z.string().optional(),
   JWT_SECRET: z.string().min(16).default("dev-only-change-me-please-1234567"),
@@ -35,16 +39,10 @@ const envSchema = z.object({
   EMAIL_OTP_LOCKOUT_MINUTES: z.coerce.number().int().positive().default(15),
   EMAIL_OTP_RESEND_COOLDOWN_SECONDS: z.coerce.number().int().nonnegative().default(60),
 
-  // Google Play review account. Store reviewers cannot receive our emails, so
-  // this one address skips delivery and always accepts REVIEWER_OTP. The
-  // account and a delivery address are created at boot (reviewerAccount.service).
-  // Set REVIEWER_LOGIN_ENABLED=false to switch it off once review is done.
-  REVIEWER_LOGIN_ENABLED: z
-    .string()
-    .optional()
-    .transform((v) => v !== "false"),
-  REVIEWER_EMAIL: z.string().email().default("testing@carnet.com"),
-  REVIEWER_OTP: z.string().regex(/^\d{4,8}$/).default("123456"),
+  // Play Store review / QA sign-in is no longer configured here: test
+  // accounts (fixed code, no email) are managed from admin Test Mode. The old
+  // REVIEWER_EMAIL / REVIEWER_OTP variables are read once, by the boot-time
+  // migration in testMode.service.js (migrateReviewerAccount), and then ignored.
 
   // Branding used by transactional emails. The logo must be a real file at an
   // absolute https URL — mail clients block data: URIs and inline SVG. Served
@@ -54,6 +52,10 @@ const envSchema = z.object({
     .url()
     .default("https://carnet-mmm-backend.onrender.com/static/email-logo.png"),
   PUBLIC_SITE_URL: z.string().url().default("https://carnet-mmm-marketing.vercel.app"),
+  // Public origin of THIS API, for links that leave the app (the bulk invoice
+  // link in emails / WhatsApp). Unset → the origin of EMAIL_LOGO_URL, which is
+  // already served by this API.
+  PUBLIC_API_URL: z.string().url().optional(),
 
   // Marketing cron. Schedules are evaluated in CRON_TIMEZONE, so "10:00" means
   // 10:00 for the customer regardless of where the container runs.
@@ -69,6 +71,13 @@ const envSchema = z.object({
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
+  // Optional second pair from the Razorpay dashboard's Test mode. Used only for
+  // orders placed in admin Test Mode with "Razorpay Test" selected, so the
+  // whole payment + refund flow can be tried with no real money while the
+  // primary (live) keys keep taking real orders.
+  RAZORPAY_TEST_KEY_ID: z.string().optional(),
+  RAZORPAY_TEST_KEY_SECRET: z.string().optional(),
+  RAZORPAY_TEST_WEBHOOK_SECRET: z.string().optional(),
 
   SHIPROCKET_EMAIL: z.string().optional(),
   SHIPROCKET_PASSWORD: z.string().optional(),

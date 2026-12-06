@@ -24,6 +24,10 @@ export const cancel = asyncHandler(async (req, res) =>
   ok(res, await svc.cancel(req.params.id, req.body, req)),
 );
 
+export const retryRefund = asyncHandler(async (req, res) =>
+  ok(res, await svc.retryRefund(req.params.id, req)),
+);
+
 export const bulkStatus = asyncHandler(async (req, res) =>
   ok(res, await svc.bulkStatus(req.body, req)),
 );

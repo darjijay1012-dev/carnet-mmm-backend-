@@ -20,6 +20,8 @@ const esc = (v) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
+import { invoiceDeliveryLabel, invoiceDiscountLabel, placeOfSupply } from "./invoice.labels.js";
+
 const FONT = "'Poppins','Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
 const addressLines = (addr = {}) => {
@@ -69,25 +71,30 @@ export const renderInvoiceHtml = ({ order, settings, f, meta, fmt, colours: C, l
     ? `GSTIN: ${tax.gstNumber} &nbsp;|&nbsp; Phone: ${esc(g.storePhone)}`
     : `Phone: ${esc(g.storePhone)}`;
 
-  const metaRows = [
-    ["Invoice No", meta.number],
-    ["Invoice Date", formatDate(meta.issuedAt)],
-    ["Order ID", order.orderNumber ?? order._id],
-    ["Order Date", formatDate(order.placedAt ?? order.createdAt)],
-  ];
+  // A bulk request supplies its own rows (Request No / Request Date).
+  const metaRows = order.invoiceMetaRows
+    ? [["Invoice No", meta.number], ["Invoice Date", formatDate(meta.issuedAt)], ...order.invoiceMetaRows]
+    : [
+        ["Invoice No", meta.number],
+        ["Invoice Date", formatDate(meta.issuedAt)],
+        ["Order ID", order.orderNumber ?? order._id],
+        ["Order Date", formatDate(order.placedAt ?? order.createdAt)],
+      ];
   if (order.awb) metaRows.push(["AWB No", order.awb]);
 
   const billLines = addressLines(addr);
+  if (addr.businessName) billLines.unshift(addr.businessName);
   if (addr.gstin) billLines.push(`GSTIN: ${addr.gstin}`);
   const shipLines = addressLines(addr);
-  if (addr.state) shipLines.push(`Place of Supply: ${addr.state}`);
+  if (addr.state) shipLines.push(`Place of Supply: ${placeOfSupply(order)}`);
 
   const rateLabel = (half) => {
     if (f.uniformRate == null) return "";
     return ` @ ${half ? f.uniformRate / 2 : f.uniformRate}%`;
   };
   const totals = [["Subtotal", formatINR(f.subtotalPaise)]];
-  if (order.couponCode) totals.push([`Discount (${order.couponCode})`, `- ${formatINR(f.discountPaise)}`]);
+  const discountLabel = invoiceDiscountLabel(order);
+  if (discountLabel) totals.push([discountLabel, `- ${formatINR(f.discountPaise)}`]);
   totals.push(["Taxable Value", formatINR(f.taxableTotal)]);
   if (f.intra) {
     totals.push([`CGST${rateLabel(true)}`, formatINR(f.cgstTotal)]);
@@ -95,13 +102,13 @@ export const renderInvoiceHtml = ({ order, settings, f, meta, fmt, colours: C, l
   } else {
     totals.push([`IGST${rateLabel(false)}`, formatINR(f.igstTotal)]);
   }
-  if (f.deliveryPaise) totals.push(["Delivery Charge", formatINR(f.deliveryPaise)]);
+  if (f.deliveryPaise || order.orderType === "bulk") totals.push([invoiceDeliveryLabel(order), formatINR(f.deliveryPaise)]);
   if (f.roundOffPaise) totals.push(["Round Off", formatINR(f.roundOffPaise)]);
 
   const tail = [["Amount Paid", formatINR(f.paidPaise)]];
   if (f.balancePaise > 0) tail.push(["Balance Due", formatINR(f.balancePaise)]);
 
-  const payRows = [
+  const payRows = order.invoicePaymentRows ?? [
     ["Method", pay.method === "cod" ? "Cash on Delivery" : "Online Payment"],
     ["Status", pay.status ? pay.status[0].toUpperCase() + pay.status.slice(1) : "—"],
     ["Transaction ID", pay.razorpayPaymentId ?? "—"],
@@ -179,6 +186,7 @@ export const renderInvoiceHtml = ({ order, settings, f, meta, fmt, colours: C, l
           </td>
           <td style="vertical-align:top;text-align:right">
             <div style="font:600 20px ${FONT};color:${C.navy};margin-bottom:6px">${esc(meta.title)}</div>
+            ${order.orderType === "bulk" ? `<div style="font:600 11px ${FONT};color:${C.navy};margin-bottom:5px">BULK ORDER</div>` : ""}
             <table role="presentation" cellpadding="0" cellspacing="0" style="margin-left:auto">
               ${metaRows
                 .map(
@@ -232,6 +240,15 @@ export const renderInvoiceHtml = ({ order, settings, f, meta, fmt, colours: C, l
         </td>
       </tr></table>
     </td></tr>
+
+    ${
+      order.invoiceNotes
+        ? `<tr><td style="padding:18px 28px 0">
+      <div style="font:600 10px ${FONT};color:${C.navy};letter-spacing:.5px;margin-bottom:4px">NOTES</div>
+      <div style="font:400 11px ${FONT};color:${C.sub};line-height:1.5;white-space:pre-line">${esc(order.invoiceNotes)}</div>
+    </td></tr>`
+        : ""
+    }
 
     <tr><td style="padding:18px 28px 0">
       <div style="height:1px;background:${C.divider};margin-bottom:12px"></div>

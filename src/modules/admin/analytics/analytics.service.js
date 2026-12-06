@@ -27,7 +27,7 @@ const pct = (cur, prev) => {
 
 const aggregateWindow = async (start, end) => {
   const rows = await Order.aggregate([
-    { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+    { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     {
       $group: {
         _id: null,
@@ -52,7 +52,7 @@ export const kpis = async ({ period = "30D", compare = "false" }) => {
     aggregateWindow(start, end),
     compare === "true" ? aggregateWindow(prevStart, prevEnd) : Promise.resolve({ revenue: 0, orders: 0, aov: 0 }),
     Order.aggregate([
-      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
       { $group: { _id: "$userId", c: { $sum: 1 } } },
       { $group: { _id: null, total: { $sum: 1 }, repeat: { $sum: { $cond: [{ $gt: ["$c", 1] }, 1, 0] } } } },
     ]),
@@ -80,7 +80,7 @@ export const dailyRevenue = async ({ period = "7D", compare = "false" }) => {
   const { start, end, prevStart, prevEnd, days } = periodWindow(period);
   const grp = (from, to) =>
     Order.aggregate([
-      { $match: { placedAt: { $gte: from, $lte: to }, status: { $ne: "cancelled" } } },
+      { $match: { placedAt: { $gte: from, $lte: to }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
       {
         $group: {
           _id: { $dateToString: { format: "%Y-%m-%d", date: "$placedAt", timezone: "Asia/Kolkata" } },
@@ -112,7 +112,7 @@ export const dailyRevenue = async ({ period = "7D", compare = "false" }) => {
 export const categoryRevenue = async ({ period = "30D" }) => {
   const { start, end } = periodWindow(period);
   const rows = await Order.aggregate([
-    { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+    { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     { $unwind: "$items" },
     { $group: { _id: "$items.categoryId", revenue: { $sum: "$items.lineTotal" } } },
     { $sort: { revenue: -1 } },
@@ -126,7 +126,7 @@ export const topProducts = async ({ period = "30D", limit = 10 }) => {
   const { start, end, prevStart, prevEnd } = periodWindow(period);
   const grp = (from, to) =>
     Order.aggregate([
-      { $match: { placedAt: { $gte: from, $lte: to }, status: { $ne: "cancelled" } } },
+      { $match: { placedAt: { $gte: from, $lte: to }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
       { $unwind: "$items" },
       {
         $group: {
@@ -157,7 +157,7 @@ export const prepaidVsCod = async ({ months = 6 }) => {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth() - (n - 1), 1);
   const rows = await Order.aggregate([
-    { $match: { placedAt: { $gte: start }, status: { $ne: "cancelled" } } },
+    { $match: { placedAt: { $gte: start }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     {
       $group: {
         _id: {
@@ -222,7 +222,7 @@ export const customerAcquisition = async ({ period = "30D" }) => {
 export const newVsReturning = async ({ period = "30D" }) => {
   const { start, end } = periodWindow(period);
   const rows = await Order.aggregate([
-    { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+    { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     { $group: { _id: "$userId", c: { $sum: 1 }, revenue: { $sum: "$total" } } },
   ]);
   const total = rows.length;
@@ -287,7 +287,7 @@ export const exportCsv = async (query = {}) => {
 
   const [summaryRows, dailyRows, topRows, catAggRows] = await Promise.all([
     Order.aggregate([
-      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
       {
         $group: {
           _id: null,
@@ -298,7 +298,7 @@ export const exportCsv = async (query = {}) => {
       },
     ]),
     Order.aggregate([
-      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
       {
         $group: {
           _id: { $dateToString: { format: "%Y-%m-%d", date: "$placedAt", timezone: "Asia/Kolkata" } },
@@ -309,7 +309,7 @@ export const exportCsv = async (query = {}) => {
       { $sort: { _id: 1 } },
     ]),
     Order.aggregate([
-      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
       { $unwind: "$items" },
       {
         $group: {
@@ -323,7 +323,7 @@ export const exportCsv = async (query = {}) => {
       { $limit: 20 },
     ]),
     Order.aggregate([
-      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" } } },
+      { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
       { $unwind: "$items" },
       { $group: { _id: "$items.categoryId", revenue: { $sum: "$items.lineTotal" } } },
       { $sort: { revenue: -1 } },

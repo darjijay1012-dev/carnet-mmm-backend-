@@ -6,9 +6,10 @@ import Order, { Refund, Return } from "./order.model.js";
 import { advanceTimeline } from "./timeline.util.js";
 import { notifyReturnStatus } from "./orderNotify.js";
 import { courierLabel, trackingUrl } from "../../services/couriers.js";
+import { refundBankReference, refundLabel } from "./refundView.js";
 
 const ELIGIBLE_RETURN_STATUSES = ["delivered"];
-const RETURN_WINDOW_DAYS = 7;
+export const RETURN_WINDOW_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Return states that still block a second request for the same order. */
@@ -21,7 +22,9 @@ export const RETURN_STATUS_LABELS = {
   picked: "Return Picked Up",
   item_received: "Item Received",
   received: "Refund Initiated",
-  refunded: "Refunded",
+  // Razorpay has sent the money; the bank takes 5–7 working days to show it,
+  // so the customer is never told it was "Refunded" (received).
+  refunded: "Refund Processed",
   rejected: "Return Declined",
 };
 
@@ -64,6 +67,8 @@ export const returnSummary = (r, refund = null) =>
               reference: refund.reference ?? null,
               expectedBy: refund.expectedBy ?? null,
               processedAt: refund.processedAt ?? null,
+              label: refundLabel(refund),
+              bankReference: refundBankReference(refund),
             }
           : null,
         events: (r.events ?? []).map((e) => ({ code: e.code, label: e.label, at: e.at })),
@@ -73,8 +78,28 @@ export const returnSummary = (r, refund = null) =>
     : null;
 
 /** When the order was delivered, from its timeline; updatedAt as a fallback. */
-const deliveredAt = (order) =>
+export const deliveredAt = (order) =>
   order.timeline?.find((t) => t.code === "delivered" && t.at)?.at ?? order.updatedAt;
+
+/** Last moment a return can be requested, or null when the order is not delivered. */
+export const returnWindowEndsAt = (order) => {
+  if (order?.status !== "delivered") return null;
+  const at = deliveredAt(order);
+  return at ? new Date(new Date(at).getTime() + RETURN_WINDOW_DAYS * DAY_MS) : null;
+};
+
+/**
+ * Contract C `canReturn`: delivered, inside the return window, and no open
+ * return. `latestReturn` is the order's most recent return (any status).
+ * Mirrors the checks requestReturn makes, so the app never shows a button the
+ * API refuses.
+ */
+export const canRequestReturn = (order, latestReturn = null) => {
+  if (!ELIGIBLE_RETURN_STATUSES.includes(order?.status)) return false;
+  const ends = returnWindowEndsAt(order);
+  if (ends && Date.now() > ends.getTime()) return false;
+  return !(latestReturn && OPEN_RETURN_STATUSES.includes(latestReturn.status));
+};
 
 export const requestReturn = asyncHandler(async (req, res) => {
   const order = await Order.findOne({ _id: req.params.id, userId: req.user.id });

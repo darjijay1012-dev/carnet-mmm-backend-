@@ -11,6 +11,7 @@ import { applyReturnCourierStatus, failRefund, settleRefund } from "../order/ret
 import { verifyWebhookSignature } from "../../services/razorpay.service.js";
 import { applyCourierStatus, setShipmentFields } from "../order/shipping.service.js";
 import { markOrderPaid } from "../payment/payment.service.js";
+import { bankReferenceFromRazorpay } from "../order/refundView.js";
 
 const router = Router();
 
@@ -63,12 +64,13 @@ router.post(
           }
           break;
         }
-        // Settling finishes the return (Refunded + customer notified) and
-        // flips the order's payment to refunded once the whole total is back.
+        // Settling finishes the return (Refund Processed + customer notified)
+        // and flips the order's payment to refunded once the whole total is
+        // back. The RRN/ARN is kept so the customer can quote it to their bank.
         case "refund.processed": {
           const refund = evt.payload?.refund?.entity;
           const doc = refund ? await Refund.findOne({ providerRefundId: refund.id }) : null;
-          if (doc) await settleRefund(doc);
+          if (doc) await settleRefund(doc, { bankReference: bankReferenceFromRazorpay(refund) });
           break;
         }
         case "refund.failed": {

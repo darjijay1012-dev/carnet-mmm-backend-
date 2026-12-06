@@ -12,6 +12,7 @@ import Counter from "./counter.model.js";
 import User from "../user/user.model.js";
 import { sendMail } from "../../services/mail.service.js";
 import { renderInvoiceHtml } from "./invoice.template.js";
+import { invoiceDeliveryLabel, invoiceDiscountLabel, placeOfSupply } from "./invoice.labels.js";
 
 /**
  * Tax invoice PDF generation.
@@ -195,6 +196,20 @@ export const nextInvoiceNumber = async (fyYear) => {
   return `CM/${fyYear}/${String(doc.seq).padStart(6, "0")}`;
 };
 
+/**
+ * Next number in the BULK invoice series, "CM/BLK/2026-27/000001". Its own
+ * counter per financial year, so bulk invoices never consume (or collide with)
+ * numbers from the order series. Same atomic $inc as nextInvoiceNumber.
+ */
+export const nextBulkInvoiceNumber = async (fyYear) => {
+  const doc = await Counter.findOneAndUpdate(
+    { _id: `invoice-bulk:${fyYear}` },
+    { $inc: { seq: 1 } },
+    { upsert: true, new: true },
+  );
+  return `CM/BLK/${fyYear}/${String(doc.seq).padStart(6, "0")}`;
+};
+
 // ---------------------------------------------------------------------------
 // Tax
 // ---------------------------------------------------------------------------
@@ -311,7 +326,13 @@ export const computeTax = (order, productMap = {}, settings = {}) => {
   const orderTotalPaise = toPaise(order.total);
   const roundOffPaise = orderTotalPaise - (netPaise + deliveryPaise);
 
-  const paidPaise = order.payment?.status === "paid" ? orderTotalPaise : 0;
+  // "partial" only exists on bulk requests, whose payment the admin records by hand.
+  const paidPaise =
+    order.payment?.status === "paid"
+      ? orderTotalPaise
+      : order.payment?.status === "partial"
+        ? Math.min(orderTotalPaise, Math.max(0, toPaise(order.payment.amountPaid)))
+        : 0;
   const balancePaise = orderTotalPaise - paidPaise;
 
   const rates = [...new Set(lines.map((l) => l.gstRate))];
@@ -431,12 +452,20 @@ const drawHeader = (doc, order, settings, meta) => {
   text(doc, meta.title, metaX, MARGIN, { width: metaW, align: "right" });
 
   let my = MARGIN + 20;
-  const rows = [
-    ["Invoice No", meta.number],
-    ["Invoice Date", formatDate(meta.issuedAt)],
-    ["Order ID", order.orderNumber ?? order._id],
-    ["Order Date", formatDate(order.placedAt ?? order.createdAt)],
-  ];
+  if (order.orderType === "bulk") {
+    doc.font(PB).fontSize(8).fillColor(C.navy);
+    text(doc, "BULK ORDER", metaX, my, { width: metaW, align: "right" });
+    my += 12;
+  }
+  // A bulk request supplies its own rows (Request No / Request Date).
+  const rows = order.invoiceMetaRows
+    ? [["Invoice No", meta.number], ["Invoice Date", formatDate(meta.issuedAt)], ...order.invoiceMetaRows]
+    : [
+        ["Invoice No", meta.number],
+        ["Invoice Date", formatDate(meta.issuedAt)],
+        ["Order ID", order.orderNumber ?? order._id],
+        ["Order Date", formatDate(order.placedAt ?? order.createdAt)],
+      ];
   // AWB is absent until the order ships.
   if (order.awb) rows.push(["AWB No", order.awb]);
 
@@ -476,13 +505,17 @@ const drawParties = (doc, order, startY) => {
   // it. There is no separate billing address to diverge from.
   const baseLines = addressBlockLines(addr);
   const billLines = baseLines.slice();
+  if (addr.businessName) billLines.unshift(addr.businessName);
   // B2B buyer GSTIN — rendered only when present, row omitted otherwise.
   if (addr.gstin) billLines.push(`GSTIN: ${addr.gstin}`);
 
   const shipLines = baseLines.slice();
-  if (addr.state) shipLines.push(`Place of Supply: ${addr.state}`);
+  if (addr.state) shipLines.push(`Place of Supply: ${placeOfSupply(order)}`);
 
-  const bodyH = 12 + Math.max(billLines.length, shipLines.length) * 9 + 8;
+  const lineOpts = { width: colW - gap / 2 - 16 };
+  doc.font(P).fontSize(8);
+  const linesHeight = (lines) => lines.reduce((h, line) => h + doc.heightOfString(line, lineOpts), 0);
+  const bodyH = 12 + Math.max(linesHeight(billLines), linesHeight(shipLines)) + 10;
 
   const drawColumn = (x, label, lines) => {
     doc.save().rect(x, startY, colW - gap / 2, 16).fill(C.navy).restore();
@@ -496,8 +529,8 @@ const drawParties = (doc, order, startY) => {
     y += 12;
     doc.font(P).fontSize(8).fillColor(C.sub);
     for (const line of lines) {
-      text(doc, line, x + 8, y, { width: colW - gap / 2 - 16 });
-      y += 9;
+      doc.text(line, x + 8, y, lineOpts);
+      y = doc.y;
     }
   };
 
@@ -583,7 +616,7 @@ const drawSummary = (doc, order, f, settings, startY) => {
 
   const pay = order.payment ?? {};
   const methodLabel = pay.method === "cod" ? "Cash on Delivery" : "Online Payment";
-  const payRows = [
+  const payRows = order.invoicePaymentRows ?? [
     ["Method", methodLabel],
     ["Status", pay.status ? pay.status[0].toUpperCase() + pay.status.slice(1) : "—"],
     ["Transaction ID", pay.razorpayPaymentId ?? "—"],
@@ -605,9 +638,8 @@ const drawSummary = (doc, order, f, settings, startY) => {
   };
 
   const rows = [["Subtotal", formatINR(f.subtotalPaise)]];
-  if (order.couponCode) {
-    rows.push([`Discount (${order.couponCode})`, `- ${formatINR(f.discountPaise)}`]);
-  }
+  const discountLabel = invoiceDiscountLabel(order);
+  if (discountLabel) rows.push([discountLabel, `- ${formatINR(f.discountPaise)}`]);
   rows.push(["Taxable Value", formatINR(f.taxableTotal)]);
   if (f.intra) {
     rows.push([`CGST${rateLabel("half")}`, formatINR(f.cgstTotal)]);
@@ -615,7 +647,7 @@ const drawSummary = (doc, order, f, settings, startY) => {
   } else {
     rows.push([`IGST${rateLabel("full")}`, formatINR(f.igstTotal)]);
   }
-  if (f.deliveryPaise) rows.push(["Delivery Charge", formatINR(f.deliveryPaise)]);
+  if (f.deliveryPaise || order.orderType === "bulk") rows.push([invoiceDeliveryLabel(order), formatINR(f.deliveryPaise)]);
   if (f.roundOffPaise) rows.push(["Round Off", formatINR(f.roundOffPaise)]);
 
   let ry = startY;
@@ -651,6 +683,23 @@ const drawSummary = (doc, order, f, settings, startY) => {
   }
 
   return Math.max(ly, ry) + 10;
+};
+
+/** Free-text notes (bulk quotes), full width above the footer; own page if needed. */
+const drawNotes = (doc, notes, startY, footerH) => {
+  const opts = { width: CONTENT_W };
+  doc.font(P).fontSize(7.5);
+  const h = 12 + doc.heightOfString(notes, opts) + 10;
+  let y = startY;
+  if (y + h + footerH > PAGE_BOTTOM - 24) {
+    doc.addPage();
+    y = MARGIN;
+  }
+  doc.font(PB).fontSize(7).fillColor(C.navy);
+  text(doc, "NOTES", X0, y);
+  doc.font(P).fontSize(7.5).fillColor(C.sub);
+  doc.text(notes, X0, y + 10, opts);
+  return doc.y + 10;
 };
 
 // Wording copied verbatim from docs/invoice/Carnet_MMM_Invoice_Template.docx.
@@ -818,6 +867,7 @@ export const generateInvoicePdf = async (order, settings = {}, productMap = {}) 
   }
 
   y = drawSummary(doc, order, f, settings, y);
+  if (order.invoiceNotes) y = drawNotes(doc, order.invoiceNotes, y, FOOTER_H);
   drawFooter(doc, settings, y);
 
   stampPageFurniture(doc, settings);
@@ -885,7 +935,7 @@ export const invoiceKeyFor = (fyYear, orderId) => `invoices/${fyYear}/${orderId}
 export const invoiceFilename = (number) => `${String(number).replace(/\//g, "-")}.pdf`;
 
 /** Load and merge the GLOBAL settings doc over the defaults. */
-const loadSettings = async () => {
+export const loadInvoiceSettings = async () => {
   const doc = await Settings.findById("GLOBAL").lean();
   const out = {};
   for (const section of Object.keys(DEFAULT_SETTINGS)) {
@@ -897,6 +947,7 @@ const loadSettings = async () => {
   if (out.tax?.gstEnabled === false) out.tax = { ...out.tax, gstNumber: "" };
   return out;
 };
+const loadSettings = loadInvoiceSettings;
 
 /**
  * Products referenced by an order, for HSN/GST fallback.

@@ -82,7 +82,8 @@ export const codeBlock = (code, ttlMinutes) => `
 </table>`;
 
 /**
- * Order summary table. `items` are `{name, qty, price}`; the money rows are
+ * Order summary table. `items` are `{name, qty, price}` or order lines
+ * (`{name, qty, unitPrice, lineTotal}`); the money rows are
  * only rendered when they apply, so a free-delivery order has no ₹0 line.
  */
 export const orderTable = ({
@@ -109,7 +110,7 @@ export const orderTable = ({
       ${esc(i.name)}
       <span style="color:${C.muted};"> × ${esc(i.qty ?? 1)}</span>
     </td>
-    <td align="right" style="padding:10px 0;border-bottom:1px solid ${C.line};font-family:${FONT};font-size:13px;color:${C.ink};white-space:nowrap;">${inr((i.price ?? 0) * (i.qty ?? 1))}</td>
+    <td align="right" style="padding:10px 0;border-bottom:1px solid ${C.line};font-family:${FONT};font-size:13px;color:${C.ink};white-space:nowrap;">${inr(i.lineTotal ?? (i.price ?? i.unitPrice ?? 0) * (i.qty ?? 1))}</td>
   </tr>`,
     )
     .join("");

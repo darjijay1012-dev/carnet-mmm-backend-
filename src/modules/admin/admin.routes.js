@@ -3,6 +3,7 @@ import ApiError from "../../utils/ApiError.js";
 import authRoutes from "./auth/auth.routes.js";
 import dashboardRoutes from "./dashboard/dashboard.routes.js";
 import ordersRoutes from "./orders/orders.routes.js";
+import bulkOrdersRoutes from "./bulkOrders/bulkOrders.routes.js";
 import productsRoutes from "./products/products.routes.js";
 import categoriesRoutes from "./categories/categories.routes.js";
 import inventoryRoutes from "./inventory/inventory.routes.js";
@@ -22,6 +23,7 @@ import adminUsersRoutes from "./adminUsers/adminUsers.routes.js";
 import settingsRoutes from "./settings/settings.routes.js";
 import automationRoutes from "./automation/automation.routes.js";
 import uploadsRoutes from "./uploads/uploads.routes.js";
+import testModeRoutes from "./testMode/testMode.routes.js";
 import adminErrorHandler from "./admin.error.js";
 
 const router = Router();
@@ -29,6 +31,7 @@ const router = Router();
 router.use("/auth", authRoutes);
 router.use("/dashboard", dashboardRoutes);
 router.use("/orders", ordersRoutes);
+router.use("/bulk-orders", bulkOrdersRoutes);
 router.use("/products", productsRoutes);
 router.use("/categories", categoriesRoutes);
 router.use("/inventory", inventoryRoutes);
@@ -48,6 +51,7 @@ router.use("/admin-users", adminUsersRoutes);
 router.use("/settings", settingsRoutes);
 router.use("/automation", automationRoutes);
 router.use("/uploads", uploadsRoutes);
+router.use("/test-mode", testModeRoutes);
 
 // 404 fallback inside admin namespace. Must be an ApiError so adminErrorHandler
 // recognises it as a 404 — a plain Error falls through to a misleading 500.

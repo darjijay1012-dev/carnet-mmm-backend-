@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import Order, { Return } from "../../order/order.model.js";
+import Order, { Refund, Return } from "../../order/order.model.js";
 import Product from "../../product/product.model.js";
 import User from "../../user/user.model.js";
 import ApiError from "../../../utils/ApiError.js";
@@ -26,7 +26,7 @@ import { courierLabel, trackingUrl } from "../../../services/couriers.js";
 import { autoShip, cancelShipment, labelFor, setShipmentFields, shipOrder } from "../../order/shipping.service.js";
 import { schedulePickup } from "../../../services/shiprocket.service.js";
 import { refundCancelledOrder } from "../../order/order.service.js";
-import { settleRefund } from "../../order/returnFlow.service.js";
+import { refundedSoFar, settleRefund } from "../../order/returnFlow.service.js";
 import { OPEN_RETURN_STATUSES, returnLabel, returnPickupView } from "../../order/returns.controller.js";
 import { releaseCouponUsage } from "../../coupon/coupon.service.js";
 
@@ -80,6 +80,9 @@ const adminPaymentMethod = (payment) =>
 const toOrder = (o) => ({
   id: o.orderNumber ?? o._id,
   internalId: o._id,
+  orderType: o.orderType ?? "regular",
+  bulk: o.bulk ?? null,
+  deliveryBreakdown: o.deliveryBreakdown ?? null,
   customer: o.address?.name ?? "—",
   customerPhone: o.address?.phone ?? "",
   customerEmail: o.address?.email ?? "",
@@ -109,6 +112,7 @@ const toOrder = (o) => ({
   courierLabel: courierLabel(o.courier),
   trackingUrl: trackingUrl(o.courier, o.awb),
   agent: o.deliveryAgent?.name ?? null,
+  expectedDeliveryAt: o.expectedDeliveryAt ?? null,
   zone: o.zone ?? "—",
   timeline: (o.timeline ?? []).map((t) => ({
     action: t.label,
@@ -131,11 +135,17 @@ const toOrder = (o) => ({
   invoiceUnavailableReason: invoiceBlockReason(o),
   invoiceNumber: o.invoice?.number ?? null,
   paymentStatus: o.payment?.status ?? null,
+  // Admin Test Mode order; `testGateway` = paid with Razorpay test keys (no real money).
+  isTest: Boolean(o.isTest),
+  testGateway: o.payment?.gatewayMode === "test",
   returnRequest: null,
 });
 
 const buildFilter = (q) => {
   const f = {};
+  if (q.type === "bulk") f.orderType = "bulk";
+  // Orders placed before bulk checkout have no orderType field.
+  if (q.type === "regular") f.orderType = mongoose.trusted({ $ne: "bulk" });
   if (q.status && q.status !== "All") {
     f.status = ORDER_STATUS_TO_DB[q.status];
   }
@@ -172,9 +182,14 @@ export const list = async (q) => {
 };
 
 export const counts = async () => {
-  const rows = await Order.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]);
+  const rows = await Order.aggregate([{ $group: {
+    _id: "$status",
+    count: { $sum: 1 },
+    bulk: { $sum: { $cond: [{ $eq: ["$orderType", "bulk"] }, 1, 0] } },
+  } }]);
   const out = {
     All: 0,
+    bulk: 0,
     Placed: 0,
     Confirmed: 0,
     Packed: 0,
@@ -188,6 +203,7 @@ export const counts = async () => {
     const k = ORDER_STATUS_FROM_DB[r._id];
     if (k && out[k] !== undefined) out[k] += r.count;
     out.All += r.count;
+    out.bulk += r.bulk;
   }
   return out;
 };
@@ -217,10 +233,65 @@ const issueInvoiceOnConfirm = async (doc) => {
   }
 };
 
+/**
+ * A cancelled, paid online order with money still unrefunded and no refund in
+ * flight: the money is still with the store, so offer to send it again.
+ *
+ * Covers a cancellation refund that Razorpay rejected (a failed refund record
+ * exists) and a refund that never got a record at all — e.g. the automatic
+ * refund of a late bulk payment that the gateway refused outright. A normal
+ * cancel refunds before it cancels, so it never lands here otherwise.
+ * refundedSoFar counts pending refunds, so an in-flight one blocks a retry.
+ */
+const canRetryCancelRefund = async (doc) => {
+  if (doc.status !== "cancelled" || doc.payment?.method !== "online" || doc.payment?.status !== "paid") return false;
+  if (!doc.payment?.razorpayPaymentId) return false;
+  return (await refundedSoFar(doc._id)) < doc.total - 0.01;
+};
+
+/** Retry the full refund of a cancelled order after Razorpay rejected it. */
+export const retryRefund = async (id, req) => {
+  const doc = await findOrderByAnyId(id);
+  if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
+  if (!(await canRetryCancelRefund(doc))) {
+    throw ApiError.conflict(
+      "NOTHING_TO_RETRY",
+      "This order has no failed cancellation refund to retry (or a refund is already in progress).",
+    );
+  }
+  const result = await refundCancelledOrder(doc, doc.cancelReason ?? "Cancelled");
+  if (result?.settled) await settleRefund(result.doc);
+  await writeAudit({
+    req,
+    action: "order.refund_retry",
+    resource: "order",
+    resourceId: doc._id,
+    meta: { refundId: result?.doc?._id ?? null, amount: result?.doc?.amount ?? null },
+  });
+  return getById(doc._id);
+};
+
 export const getById = async (id) => {
   const doc = await findOrderByAnyId(id);
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Order not found");
   const out = toOrder(doc.toObject());
+  // Every refund on the order (cancellation and returns), newest first, so a
+  // failed one is visible here and can be retried.
+  const refunds = await Refund.find({ orderId: doc._id }).sort({ createdAt: -1 }).lean();
+  out.refunds = refunds.map((r) => ({
+    id: r._id,
+    amount: r.amount,
+    method: r.method ?? null,
+    status: r.status,
+    reason: r.reason ?? null,
+    failureReason: r.failureReason ?? null,
+    providerRefundId: r.providerRefundId ?? null,
+    createdAt: r.createdAt,
+    processedAt: r.processedAt ?? null,
+    bankReference: r.bankReference ?? null,
+    statusCheckedAt: r.statusCheckedAt ?? null,
+  }));
+  out.canRetryRefund = await canRetryCancelRefund(doc);
   const ret = await Return.findOne({ orderId: doc._id }).sort({ createdAt: -1 }).lean();
   if (ret) {
     out.returnRequest = {
@@ -260,6 +331,7 @@ export const updateStatus = async (id, body, req) => {
     doc.deliveryAgent = doc.deliveryAgent ?? {};
     doc.deliveryAgent.name = body.agent;
   }
+  if (body.eta) doc.expectedDeliveryAt = new Date(body.eta);
   advanceTimeline(doc, doc.status, { note: body.note });
   await doc.save();
   if (refund?.settled) await settleRefund(refund.doc);
@@ -273,7 +345,7 @@ export const updateStatus = async (id, body, req) => {
     resource: "order",
     resourceId: doc._id,
     before: { status: before.status },
-    after: { status: doc.status, awb: doc.awb, courier: doc.courier },
+    after: { status: doc.status, awb: doc.awb, courier: doc.courier, expectedDeliveryAt: doc.expectedDeliveryAt },
   });
   return getById(doc._id);
 };
@@ -379,6 +451,7 @@ export const exportCsv = async (q) => {
   const docs = await Order.find(filter).limit(10000).lean();
   const headers = [
     "OrderID",
+    "OrderType",
     "Customer",
     "Phone",
     "City",
@@ -392,6 +465,7 @@ export const exportCsv = async (q) => {
     lines.push(
       [
         o.orderNumber ?? o._id,
+        o.orderType ?? "regular",
         JSON.stringify(o.address?.name ?? ""),
         o.address?.phone ?? "",
         JSON.stringify(o.address?.city ?? ""),
