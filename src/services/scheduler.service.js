@@ -281,7 +281,9 @@ export const getJobStatus = async () => {
       lastAffected: c?.lastAffected ?? null,
       lastError: c?.lastError ?? null,
       runCount: c?.runCount ?? 0,
-      running: inFlight.has(j.key),
+      // Any instance: the run lock is held while a run is in progress, so the
+      // admin panel sees it even when its request lands on another replica.
+      running: inFlight.has(j.key) || Boolean(c?.lockedUntil && new Date(c.lockedUntil) > new Date()),
     };
   });
 };
