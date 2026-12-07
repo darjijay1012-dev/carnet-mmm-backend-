@@ -175,7 +175,7 @@ export const verifyInvoiceToken = (token, { now = Date.now() } = {}) => {
   return { requestId, revision };
 };
 
-const apiOrigin = () => (env.PUBLIC_API_URL ? env.PUBLIC_API_URL.replace(/\/+$/, "") : new URL(env.EMAIL_LOGO_URL).origin);
+const apiOrigin = () => env.PUBLIC_API_URL;
 
 /** Absolute public link to a request's current invoice. */
 export const invoiceLinkFor = (doc, opts) => {

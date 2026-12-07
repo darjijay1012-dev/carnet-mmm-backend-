@@ -26,6 +26,15 @@ const jobConfigSchema = new Schema(
     lastAffected: { type: Number, default: null },
     lastError: { type: String, default: null },
     runCount: { type: Number, default: 0 },
+    // Cross-instance run lock (see scheduler.service.js → acquireRunLock).
+    // Every API instance schedules every job, so with two replicas — or the old
+    // and new host overlapping during a migration — each tick fires twice.
+    // Whichever instance claims this lease runs the tick; the others skip it.
+    lockedUntil: { type: Date, default: null }, // set while a run is in progress
+    lockedBy: { type: String, default: null },
+    // Scheduled ticks only: blocks other instances from re-running the tick
+    // that just finished. A manual "Run now" ignores it.
+    tickHeldUntil: { type: Date, default: null },
   },
   { timestamps: true, versionKey: false, _id: false },
 );

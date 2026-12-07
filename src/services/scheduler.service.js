@@ -1,3 +1,4 @@
+import os from "node:os";
 import cron from "node-cron";
 import env from "../config/env.js";
 import logger from "../config/logger.js";
@@ -21,6 +22,53 @@ import JOBS, { jobByKey } from "../jobs/index.js";
  *   - catch-all error handling, so one broken job can't take the process down
  *   - honouring the enabled flag and schedule override in JobConfig
  */
+
+/** Identifies this process in JobConfig.lockedBy. */
+const INSTANCE_ID = `${os.hostname()}:${process.pid}`;
+// Upper bound on one run. A lease is normally released when the run ends; this
+// only matters if the process dies mid-run, so the job is not stuck forever.
+const RUN_LEASE_MS = 30 * 60_000;
+// After a *scheduled* run, other instances may not run that job until 50 s past
+// its start. Replicas' clocks differ by a few hundred ms, so without this a
+// slower instance could run the same tick again the moment a fast job finished.
+// 50 s is below the shortest schedule in src/jobs/ (every minute), so the next
+// tick is never held. Manual runs ignore it, so "Run now" always works.
+const TICK_HOLD_MS = 50_000;
+
+const free = (field, now) => ({ $or: [{ [field]: null }, { [field]: { $lte: now } }] });
+
+/**
+ * Claim the cross-instance lease for one job. Atomic: the filter only matches
+ * a free lease, and when the document exists but is held, the upsert collides
+ * on _id (E11000), which means "someone else has it".
+ */
+export const acquireRunLock = async (key, trigger) => {
+  const now = new Date();
+  const conditions = [free("lockedUntil", now)];
+  if (trigger === "schedule") conditions.push(free("tickHeldUntil", now));
+  try {
+    const doc = await JobConfig.findOneAndUpdate(
+      { _id: key, $and: conditions },
+      { $set: { lockedUntil: new Date(now.getTime() + RUN_LEASE_MS), lockedBy: INSTANCE_ID } },
+      { upsert: true, new: true, projection: { _id: 1 } },
+    ).lean();
+    return Boolean(doc);
+  } catch (err) {
+    if (err?.code === 11000) return false;
+    throw err;
+  }
+};
+
+const releaseRunLock = (key, startedAt, trigger) =>
+  JobConfig.updateOne(
+    { _id: key, lockedBy: INSTANCE_ID },
+    {
+      $set: {
+        lockedUntil: null,
+        ...(trigger === "schedule" ? { tickHeldUntil: new Date(startedAt.getTime() + TICK_HOLD_MS) } : {}),
+      },
+    },
+  ).catch((err) => logger.error({ err, job: key }, "scheduler: failed to release run lock"));
 
 const tasks = new Map(); // key → node-cron task
 const inFlight = new Set(); // keys currently executing
@@ -58,7 +106,32 @@ export const runJob = async (key, { trigger = "schedule" } = {}) => {
 
   inFlight.add(key);
   const startedAt = new Date();
-  const run = await JobRun.create({ jobKey: key, trigger, startedAt, status: "running" });
+
+  // Another instance owns this tick (or is still running the job). Not an
+  // error and not worth a "skipped" status — that would overwrite the status
+  // the running instance is about to write.
+  let locked = false;
+  try {
+    locked = await acquireRunLock(key, trigger);
+  } catch (err) {
+    inFlight.delete(key);
+    logger.error({ err, job: key }, "scheduler: could not take run lock");
+    return { status: "failed", affected: 0, error: String(err?.message ?? err) };
+  }
+  if (!locked) {
+    inFlight.delete(key);
+    logger.debug({ job: key, trigger }, "scheduler: another instance holds this job");
+    return { status: "skipped", affected: 0, reason: "locked" };
+  }
+
+  let run;
+  try {
+    run = await JobRun.create({ jobKey: key, trigger, startedAt, status: "running" });
+  } catch (err) {
+    inFlight.delete(key);
+    await releaseRunLock(key, startedAt, trigger);
+    throw err;
+  }
 
   try {
     const { params } = await configFor(job);
@@ -122,6 +195,7 @@ export const runJob = async (key, { trigger = "schedule" } = {}) => {
     return { status: "failed", affected: 0, error: String(err?.message ?? err) };
   } finally {
     inFlight.delete(key);
+    await releaseRunLock(key, startedAt, trigger);
   }
 };
 

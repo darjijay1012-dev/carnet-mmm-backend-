@@ -9,9 +9,17 @@ import { startScheduler, stopScheduler } from "./services/scheduler.service.js";
 import { migrateReviewerAccount } from "./modules/testMode/testMode.service.js";
 
 const server = http.createServer(app);
+// Keep idle sockets open longer than the platform proxy does. If Node closes a
+// kept-alive connection first, the proxy can reuse a socket that is already
+// closing and the client gets a 502 — intermittent, and only under load.
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
 
 const shutdown = async (signal) => {
   logger.info({ signal }, "Shutdown signal received, closing connections...");
+  // Railway sends SIGTERM on every deploy. Stop accepting, let in-flight
+  // requests finish, and drop idle keep-alive sockets so close() isn't held
+  // open by connections that will never send another request.
   server.close(async (err) => {
     if (err) logger.error({ err }, "Error closing HTTP server");
     try {
@@ -24,6 +32,7 @@ const shutdown = async (signal) => {
       process.exit(err ? 1 : 0);
     }
   });
+  server.closeIdleConnections?.();
   // hard exit after 15s
   setTimeout(() => {
     logger.error("Forcing process exit after 15s");

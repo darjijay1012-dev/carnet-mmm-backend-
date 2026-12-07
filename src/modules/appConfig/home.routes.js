@@ -3,6 +3,7 @@ import { Router } from "express";
 import asyncHandler from "../../utils/asyncHandler.js";
 import { ok } from "../../utils/ApiResponse.js";
 import Banner from "../coupon/offer.model.js";
+import { ttlCache } from "../../utils/ttlCache.js";
 
 const router = Router();
 
@@ -55,19 +56,21 @@ const forPlacement = async (placement, now) => {
     .lean();
 };
 
+const loadHomeBanners = async () => {
+  const now = new Date();
+  const [hero, promo] = await Promise.all([forPlacement("home_hero", now), forPlacement("home_promo", now)]);
+  return { hero: hero.map(mapBanner), promoTiles: promo.map(mapBanner) };
+};
+
+/**
+ * 30 s: short enough that a scheduled campaign starts or ends within half a
+ * minute of its time; admin banner writes drop it at once (admin.routes.js).
+ */
+export const getHomeBanners = ttlCache(30_000, loadHomeBanners);
+
 router.get(
   "/banners",
-  asyncHandler(async (_req, res) => {
-    const now = new Date();
-    const [hero, promo] = await Promise.all([
-      forPlacement("home_hero", now),
-      forPlacement("home_promo", now),
-    ]);
-    return ok(res, {
-      hero: hero.map(mapBanner),
-      promoTiles: promo.map(mapBanner),
-    });
-  }),
+  asyncHandler(async (_req, res) => ok(res, await getHomeBanners())),
 );
 
 export default router;

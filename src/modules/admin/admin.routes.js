@@ -25,6 +25,8 @@ import automationRoutes from "./automation/automation.routes.js";
 import uploadsRoutes from "./uploads/uploads.routes.js";
 import testModeRoutes from "./testMode/testMode.routes.js";
 import adminErrorHandler from "./admin.error.js";
+import { listCategories } from "../category/category.service.js";
+import { getHomeBanners } from "../appConfig/home.routes.js";
 
 const router = Router();
 
@@ -32,6 +34,24 @@ router.use("/auth", authRoutes);
 router.use("/dashboard", dashboardRoutes);
 router.use("/orders", ordersRoutes);
 router.use("/bulk-orders", bulkOrdersRoutes);
+/**
+ * Admin writes that change what the app's cached home reads return: drop those
+ * caches once the write has succeeded, so the change shows on the next request
+ * instead of after the TTL. Product and inventory writes move category counts.
+ */
+const dropAfterWrite =
+  (...caches) =>
+  (req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.on("finish", () => {
+        if (res.statusCode < 400) caches.forEach((c) => c.invalidate());
+      });
+    }
+    next();
+  };
+router.use(["/products", "/categories", "/inventory"], dropAfterWrite(listCategories));
+router.use("/banners", dropAfterWrite(getHomeBanners));
+
 router.use("/products", productsRoutes);
 router.use("/categories", categoriesRoutes);
 router.use("/inventory", inventoryRoutes);

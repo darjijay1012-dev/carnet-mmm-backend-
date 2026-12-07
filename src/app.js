@@ -15,7 +15,6 @@ import notFound from "./middlewares/notFound.middleware.js";
 import errorHandler from "./middlewares/error.middleware.js";
 import { defaultUserLimiter } from "./middlewares/rateLimit.middleware.js";
 import apiRoutes from "./routes/index.js";
-import { deepHealthHandler } from "./routes/health.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -24,6 +23,14 @@ const app = express();
 // behind a TLS-terminating proxy in prod
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
+
+// Liveness, mounted before every middleware so it costs nothing: no logging,
+// CORS, rate limit or database work. Two callers depend on it and it must stay:
+//   - Railway's deploy healthcheck (service Settings → Healthcheck Path), which
+//     keeps traffic on the old deployment until the new one answers here.
+//   - The mobile app's reachability probe (connectivity_service.dart), shipped
+//     in every installed build; without it the app would report "offline".
+app.get("/health", (_req, res) => res.set("Cache-Control", "no-store").json({ status: "ok" }));
 
 // security baseline
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
@@ -74,11 +81,6 @@ app.use(compression());
 // client metadata + global rate limit (per-user fallback)
 app.use(clientHeaders);
 
-// health
-app.get("/health", (_req, res) => res.json({ status: "ok", env: env.NODE_ENV, uptime: process.uptime() }));
-// Pings MongoDB too; hit every 10 min by .github/workflows/keep-alive.yml so
-// neither the Render instance nor the database connection goes cold.
-app.get("/health/deep", deepHealthHandler());
 app.get("/", (_req, res) => res.json({ name: "Carnet API", version: "1.0.0" }));
 
 // versioned API

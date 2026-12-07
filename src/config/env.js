@@ -47,15 +47,17 @@ const envSchema = z.object({
   // Branding used by transactional emails. The logo must be a real file at an
   // absolute https URL — mail clients block data: URIs and inline SVG. Served
   // by this API from src/public; override if it moves to a CDN or the site.
-  EMAIL_LOGO_URL: z
-    .string()
-    .url()
-    .default("https://carnet-mmm-backend.onrender.com/static/email-logo.png"),
+  // Unset → derived from PUBLIC_API_URL below, so moving hosts needs no edit here.
+  EMAIL_LOGO_URL: z.string().url().optional(),
   PUBLIC_SITE_URL: z.string().url().default("https://carnet-mmm-marketing.vercel.app"),
   // Public origin of THIS API, for links that leave the app (the bulk invoice
   // link in emails / WhatsApp). Unset → the origin of EMAIL_LOGO_URL, which is
   // already served by this API.
+  // Unset on Railway → https://$RAILWAY_PUBLIC_DOMAIN, which Railway injects
+  // into every service that has a public domain. Set it explicitly once a
+  // custom domain (e.g. https://api.example.com) is attached.
   PUBLIC_API_URL: z.string().url().optional(),
+  RAILWAY_PUBLIC_DOMAIN: z.string().optional(),
 
   // Marketing cron. Schedules are evaluated in CRON_TIMEZONE, so "10:00" means
   // 10:00 for the customer regardless of where the container runs.
@@ -154,6 +156,20 @@ if (!parsed.success) {
 }
 
 const env = parsed.data;
+
+// Public origin of this API: explicit setting, else Railway's domain, else this
+// machine. Everything that builds an absolute link to the API reads this one
+// value, so a host or domain change is one variable, not a code change.
+env.PUBLIC_API_URL = (
+  env.PUBLIC_API_URL ??
+  (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : `http://localhost:${env.PORT}`)
+).replace(/\/+$/, "");
+env.EMAIL_LOGO_URL ??= `${env.PUBLIC_API_URL}/static/email-logo.png`;
+if (env.NODE_ENV === "production" && env.PUBLIC_API_URL.startsWith("http://localhost")) {
+  console.warn(
+    "PUBLIC_API_URL is not set and no RAILWAY_PUBLIC_DOMAIN was found: email logos and invoice links will point at localhost.",
+  );
+}
 
 export const isProd = env.NODE_ENV === "production";
 export const isDev = env.NODE_ENV === "development";

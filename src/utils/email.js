@@ -10,7 +10,7 @@ export const isValidEmail = (email) => typeof email === "string" && EMAIL.test(e
 export const normalizeEmail = (email) => String(email ?? "").trim().toLowerCase();
 
 /**
- * vagheladharmesh2004@gmail.com → vag***@gmail.com
+ * customer@example.com → cus***@example.com
  *
  * Shown on the OTP screen so the user can confirm they typed the right address
  * without the response leaking a full address to anyone probing the endpoint.
