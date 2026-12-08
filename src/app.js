@@ -13,6 +13,7 @@ import requestId from "./middlewares/requestId.middleware.js";
 import clientHeaders from "./middlewares/clientHeaders.middleware.js";
 import notFound from "./middlewares/notFound.middleware.js";
 import errorHandler from "./middlewares/error.middleware.js";
+import ApiError from "./utils/ApiError.js";
 import { defaultUserLimiter } from "./middlewares/rateLimit.middleware.js";
 import apiRoutes from "./routes/index.js";
 
@@ -40,7 +41,10 @@ app.use(
       // Mobile clients send no Origin header; allow when undefined.
       if (!origin) return cb(null, true);
       if (corsOrigins.length === 0 || corsOrigins.includes(origin)) return cb(null, true);
-      return cb(new Error(`CORS: origin '${origin}' not allowed`));
+      // Refuse server-side (the request never reaches a route), but as a 403
+      // with a readable code: a plain Error became a logged 500, which made a
+      // wrong CORS_ORIGINS look like a server crash.
+      return cb(ApiError.forbidden("CORS_NOT_ALLOWED", `Origin '${origin}' is not allowed. Add it to CORS_ORIGINS.`));
     },
     credentials: true,
     maxAge: 86400,
