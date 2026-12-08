@@ -26,17 +26,23 @@ import ApiError from "../utils/ApiError.js";
  * third-party account, which keeps `npm run dev` self-contained.
  */
 
-let transporter = null;
 
 const HTTP_TIMEOUT_MS = 10_000;
 
-/** Which transport to use. HTTP wins when configured — see the note above. */
-const activeProvider = () => {
-  if (env.BREVO_API_KEY) return "brevo";
-  if (env.RESEND_API_KEY) return "resend";
-  if (env.SMTP_HOST) return "smtp";
-  return null;
-};
+/**
+ * Every configured transport, best first. HTTP providers lead (see the note
+ * above); SMTP comes last as the fallback. Sending walks this list, so with
+ * both a Brevo key and Gmail SMTP configured, a Brevo outage or a blocked SMTP
+ * port alone can never stop a login code from going out.
+ */
+const configuredProviders = () => [
+  ...(env.BREVO_API_KEY ? ["brevo"] : []),
+  ...(env.RESEND_API_KEY ? ["resend"] : []),
+  ...(env.SMTP_HOST ? ["smtp"] : []),
+];
+
+/** Which transport is tried first. */
+const activeProvider = () => configuredProviders()[0] ?? null;
 
 const defaultFrom = () => env.MAIL_FROM ?? env.SMTP_USER ?? "no-reply@carnet.app";
 
@@ -113,14 +119,33 @@ const sendViaHttp = async (provider, { to, subject, text, html, attachments = []
   return { sent: true, messageId: payload?.messageId ?? payload?.id ?? null };
 };
 
-const getTransporter = () => {
-  if (transporter) return transporter;
+const transporters = new Map(); // port → pooled transport
+
+/**
+ * The configured SMTP port, plus the other submission port as a fallback:
+ * 465 (implicit TLS) ↔ 587 (STARTTLS). Some hosts block one and not the
+ * other, and a blocked port fails as a silent connect timeout.
+ */
+const smtpPorts = () => {
+  const primary = env.SMTP_PORT ?? 587;
+  const alt = primary === 465 ? 587 : primary === 587 ? 465 : null;
+  return alt ? [primary, alt] : [primary];
+};
+
+/** Errors that mean "could not reach the server", not "server said no". */
+const isConnectError = (err) =>
+  ["ETIMEDOUT", "ECONNECTION", "ECONNREFUSED", "ECONNRESET", "ESOCKET", "EHOSTUNREACH", "ENETUNREACH"].includes(
+    err?.code,
+  ) || err?.command === "CONN";
+
+const getTransporter = (port = env.SMTP_PORT ?? 587) => {
+  if (transporters.has(port)) return transporters.get(port);
   if (!env.SMTP_HOST) return null;
-  transporter = nodemailer.createTransport({
+  const transporter = nodemailer.createTransport({
     host: env.SMTP_HOST,
-    port: env.SMTP_PORT ?? 587,
-    // Explicit when set; fall back to the port convention only as a guess.
-    secure: env.SMTP_SECURE ?? env.SMTP_PORT === 465,
+    port,
+    // Explicit for the configured port; by convention for the fallback port.
+    secure: port === (env.SMTP_PORT ?? 587) ? (env.SMTP_SECURE ?? port === 465) : port === 465,
     auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASS } : undefined,
 
     // Reuse connections. The OTP path sends one mail per signup/login attempt,
@@ -137,11 +162,31 @@ const getTransporter = () => {
     // as "The request timed out" with no server-side error at all.
     // These values are deliberately shorter than that client timeout so a
     // failure comes back as a real, reportable error instead of a hang.
-    connectionTimeout: 8000,
+    connectionTimeout: 7000,
     greetingTimeout: 5000,
     socketTimeout: 10000,
   });
+  transporters.set(port, transporter);
   return transporter;
+};
+
+/** SMTP send, trying the fallback port only when the first cannot connect. */
+const sendViaSmtp = async (message) => {
+  let lastErr;
+  for (const port of smtpPorts()) {
+    try {
+      const info = await getTransporter(port).sendMail(message);
+      if (port !== (env.SMTP_PORT ?? 587)) {
+        logger.warn({ port }, "SMTP sent on the fallback port — the configured SMTP_PORT is blocked on this host");
+      }
+      return { sent: true, messageId: info.messageId };
+    } catch (err) {
+      lastErr = err;
+      if (!isConnectError(err)) throw err; // auth / recipient errors: another port won't help
+      logger.warn({ err, port }, "SMTP port unreachable");
+    }
+  }
+  throw lastErr;
 };
 
 export const isMailConfigured = () => activeProvider() !== null;
@@ -168,38 +213,45 @@ export const sendMail = async ({ to, subject, text, html, attachments = [], crit
     return { sent: false };
   }
 
-  try {
-    if (provider !== "smtp") {
-      const out = await sendViaHttp(provider, { to, subject, text, html, attachments });
-      logger.debug({ provider, to, messageId: out.messageId }, "Mail sent.");
-      return out;
-    }
+  const message = {
+    from: defaultFrom(),
+    to,
+    subject,
+    text,
+    html,
+    attachments: attachments.map((a) => ({
+      filename: a.filename,
+      content: a.content,
+      ...(a.contentType ? { contentType: a.contentType } : {}),
+    })),
+  };
 
-    const info = await getTransporter().sendMail({
-      from: defaultFrom(),
-      to,
-      subject,
-      text,
-      html,
-      attachments: attachments.map((a) => ({
-        filename: a.filename,
-        content: a.content,
-        ...(a.contentType ? { contentType: a.contentType } : {}),
-      })),
-    });
-    return { sent: true, messageId: info.messageId };
-  } catch (err) {
-    // `provider` is logged because the same symptom means different things per
-    // transport: on smtp an ETIMEDOUT is almost always a blocked outbound port,
-    // while on an HTTP provider it is far more likely an unverified sender.
-    logger.warn({ err, provider, to, subject }, "Mail send failed");
-    if (critical) {
-      throw new ApiError(502, "MAIL_SEND_FAILED", "We couldn't send the email. Please try again shortly.", {
-        cause: err,
-      });
+  let lastErr;
+  for (const p of configuredProviders()) {
+    try {
+      const out =
+        p === "smtp" ? await sendViaSmtp(message) : await sendViaHttp(p, { to, subject, text, html, attachments });
+      logger.debug({ provider: p, to, messageId: out.messageId }, "Mail sent.");
+      return out;
+    } catch (err) {
+      lastErr = err;
+      // `provider` is logged because the same symptom means different things
+      // per transport: on smtp an ETIMEDOUT is almost always a blocked outbound
+      // port, while on an HTTP provider it is more likely an unverified sender.
+      logger.warn({ err, provider: p, to, subject }, "Mail send failed");
     }
-    return { sent: false };
   }
+
+  if (critical) {
+    logger.error(
+      { providers: configuredProviders(), to, subject, code: lastErr?.code },
+      "Critical mail not sent by any transport. If SMTP timed out, this host blocks outbound SMTP: set BREVO_API_KEY.",
+    );
+    throw new ApiError(502, "MAIL_SEND_FAILED", "We couldn't send the email. Please try again shortly.", {
+      cause: lastErr,
+    });
+  }
+  return { sent: false };
 };
 
 /** Verify the SMTP credentials without sending anything (admin "test" button). */
@@ -224,10 +276,31 @@ export const verifyMailTransport = async () => {
     }
   }
 
-  try {
-    await getTransporter().verify();
-    return { ok: true, message: `SMTP reachable as ${env.SMTP_USER ?? "anonymous"}` };
-  } catch (err) {
-    return { ok: false, error: err?.message ?? "SMTP verification failed" };
+  let lastErr;
+  for (const port of smtpPorts()) {
+    try {
+      await getTransporter(port).verify();
+      return { ok: true, message: `SMTP reachable on port ${port} as ${env.SMTP_USER ?? "anonymous"}` };
+    } catch (err) {
+      lastErr = err;
+      if (!isConnectError(err)) break;
+    }
   }
+  return {
+    ok: false,
+    error: isConnectError(lastErr)
+      ? `SMTP ports ${smtpPorts().join("/")} are unreachable from this server (outbound SMTP blocked). Use BREVO_API_KEY instead.`
+      : (lastErr?.message ?? "SMTP verification failed"),
+  };
+};
+
+/**
+ * Boot-time check, logged only: a host that blocks SMTP otherwise shows up as
+ * "nobody can log in" with nothing in the logs until the first OTP request.
+ */
+export const checkMailTransportAtBoot = async () => {
+  if (!activeProvider()) return;
+  const r = await verifyMailTransport().catch((err) => ({ ok: false, error: err?.message }));
+  if (r.ok) logger.info({ providers: configuredProviders() }, `Mail transport OK: ${r.message}`);
+  else logger.error({ providers: configuredProviders() }, `MAIL TRANSPORT NOT WORKING — login codes cannot be sent: ${r.error}`);
 };

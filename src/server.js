@@ -7,6 +7,7 @@ import { runIndexMigrations } from "./config/indexMigrations.js";
 import { closeRedis, getRedis } from "./config/redis.js";
 import { startScheduler, stopScheduler } from "./services/scheduler.service.js";
 import { migrateReviewerAccount } from "./modules/testMode/testMode.service.js";
+import { checkMailTransportAtBoot } from "./services/mail.service.js";
 
 const server = http.createServer(app);
 // Keep idle sockets open longer than the platform proxy does. If Node closes a
@@ -62,6 +63,8 @@ process.on("uncaughtException", (err) => {
     await startScheduler();
     server.listen(env.PORT, () => {
       logger.info(`API listening on http://localhost:${env.PORT}${env.API_PREFIX}`);
+      // After listen, never before: a slow SMTP probe must not delay boot.
+      if (env.NODE_ENV !== "test") checkMailTransportAtBoot();
     });
   } catch (err) {
     logger.fatal({ err }, "Failed to boot server");

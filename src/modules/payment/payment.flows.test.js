@@ -1144,13 +1144,13 @@ describe("9. Customer order view, checkout branding and the hourly re-check", ()
     const r = placed.razorpay;
     assert.equal(r.name, "Carnet MMM");
     assert.equal(r.description, `Order #${placed.order.orderNumber}`);
-    assert.equal(r.image, env.EMAIL_LOGO_URL);
+    assert.equal(r.image, `${env.PUBLIC_API_URL}/static/logo-256.png`);
     assert.ok(r.image.startsWith("https://"), "Razorpay needs an absolute https logo URL");
     assert.equal(r.prefill.contact, "+919876543210");
     // Existing fields unchanged.
     assert.ok(r.orderId && r.amount && r.currency && r.keyId);
     assert.equal(r.prefill.email, "asha@example.test");
-    assert.equal(r.theme.color, "#E8A020");
+    assert.equal(r.theme.color, "#1C2951");
     // A fresh unpaid order can be cancelled; there is nothing to refund yet.
     assert.equal(placed.order.canCancel, true);
     assert.equal(placed.order.canReturn, false);

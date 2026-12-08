@@ -499,7 +499,9 @@ const onlineCheckoutResponse = async (resultOrder, rzpOrder, gateway) => {
         // paying and for what (Contract D). The logo must be an absolute https URL.
         name: "Carnet MMM",
         description: `Order #${resultOrder.orderNumber}`,
-        image: env.EMAIL_LOGO_URL,
+        // 256 px square: Razorpay shows the logo in a rounded square at up
+        // to ~64 pt, so the 128 px email logo looked soft on modern phones.
+        image: `${env.PUBLIC_API_URL}/static/logo-256.png`,
         prefill: {
           contact: razorpayContact(resultOrder.address.phone),
           name: resultOrder.address.name,
@@ -508,7 +510,9 @@ const onlineCheckoutResponse = async (resultOrder, rzpOrder, gateway) => {
           // one: the account is created by email OTP.
           email: payerEmail,
         },
-        theme: { color: "#E8A020" },
+        // Brand navy (the logo's disc, the app bar), not gold: the sheet's
+        // header and Pay button then match the app the customer came from.
+        theme: { color: "#1C2951" },
         notes: { internalOrderId: resultOrder._id },
       };
     return { order: orderResponse(resultOrder), razorpay };
