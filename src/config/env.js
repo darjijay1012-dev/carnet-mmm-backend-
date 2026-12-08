@@ -134,6 +134,25 @@ const envSchema = z.object({
   // Any ONE working transport satisfies this: an HTTP provider, or the full
   // SMTP trio. Demanding SMTP specifically would be wrong on a host that
   // blocks SMTP outright.
+  // Real money only. Every customer order is charged through RAZORPAY_KEY_ID,
+  // so in production it must be a LIVE key: a test key would let customers
+  // "pay" without being charged. (RAZORPAY_TEST_* is a separate pair used only
+  // for admin Test Mode test products, and is never used for a real order.)
+  if (v.RAZORPAY_KEY_ID && !v.RAZORPAY_KEY_ID.startsWith("rzp_live_")) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["RAZORPAY_KEY_ID"],
+      message: "Production requires a LIVE Razorpay key (rzp_live_…). Test keys belong in RAZORPAY_TEST_KEY_ID.",
+    });
+  }
+  if (Boolean(v.RAZORPAY_KEY_ID) !== Boolean(v.RAZORPAY_KEY_SECRET)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["RAZORPAY_KEY_SECRET"],
+      message: "RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be set together.",
+    });
+  }
+
   const hasHttpProvider = Boolean(v.BREVO_API_KEY || v.RESEND_API_KEY);
   const hasSmtp = Boolean(v.SMTP_HOST && v.SMTP_USER && v.SMTP_PASS);
   if (!hasHttpProvider && !hasSmtp) {

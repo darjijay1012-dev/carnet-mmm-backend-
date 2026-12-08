@@ -74,3 +74,34 @@ describe("production email-OTP configuration", () => {
     assert.ok(r.ok, `expected a clean prod boot, got:\n${r.output}`);
   });
 });
+
+describe("production Razorpay keys (live money only)", () => {
+  const PROD_OK = { ...PROD_BASE, ...SMTP_OK };
+
+  test("boots with a LIVE key pair", () => {
+    const r = boot({ ...PROD_OK, RAZORPAY_KEY_ID: "rzp_live_AbC123", RAZORPAY_KEY_SECRET: "s3cret" });
+    assert.ok(r.ok, `expected boot with live keys, got:\n${r.output}`);
+  });
+
+  test("REFUSES to boot with a TEST key as the customer key", () => {
+    const r = boot({ ...PROD_OK, RAZORPAY_KEY_ID: "rzp_test_AbC123", RAZORPAY_KEY_SECRET: "s3cret" });
+    assert.ok(!r.ok, "a test key must never take real customers' orders");
+    assert.match(r.output, /LIVE Razorpay key/);
+  });
+
+  test("REFUSES to boot with a key id but no secret", () => {
+    const r = boot({ ...PROD_OK, RAZORPAY_KEY_ID: "rzp_live_AbC123", RAZORPAY_KEY_SECRET: "" });
+    assert.ok(!r.ok);
+    assert.match(r.output, /must be set together/);
+  });
+
+  test("development may use test keys", () => {
+    const r = boot({
+      NODE_ENV: "development",
+      MONGO_URI: "mongodb://localhost:27017/test",
+      RAZORPAY_KEY_ID: "rzp_test_AbC123",
+      RAZORPAY_KEY_SECRET: "s3cret",
+    });
+    assert.ok(r.ok, r.output);
+  });
+});
