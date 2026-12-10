@@ -2,12 +2,10 @@ import mongoose from "mongoose";
 import Product from "../../product/product.model.js";
 import Category from "../../category/category.model.js";
 import ApiError from "../../../utils/ApiError.js";
-import { parseCsv } from "../../../utils/csv.js";
 import { slugify, uniqueSlug } from "../../../utils/slug.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import { PRODUCT_STATUS } from "../admin.mappers.js";
 import { writeAudit } from "../models/auditLog.model.js";
-import { createProductSchema } from "./products.validation.js";
 
 const lowStockThresholdOf = (p) => p.lowStockThreshold ?? 5;
 
@@ -58,14 +56,8 @@ const hydrate = async (docs) => {
   });
 };
 
-export const list = async (q) => {
-  const { page, limit, skip } = parsePagination(q);
-  const sort = parseSort(
-    q.sort,
-    { name: "name", price: "salePrice", stock: "stock", created: "createdAt", sales: "salesCount" },
-    { createdAt: -1 },
-  );
-
+/** The list's filters as a query; the CSV export uses the same one. */
+export const buildListFilter = async (q = {}) => {
   // Test Mode products are managed from the Test Mode panel only: listing them
   // here would let someone set a ₹10 test item Active for every customer.
   const filter = { isTest: { $ne: true } };
@@ -92,6 +84,17 @@ export const list = async (q) => {
     const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     filter.$or = [{ name: r }, { brand: r }, { sku: r }, { slug: r }];
   }
+  return filter;
+};
+
+export const list = async (q) => {
+  const { page, limit, skip } = parsePagination(q);
+  const sort = parseSort(
+    q.sort,
+    { name: "name", price: "salePrice", stock: "stock", created: "createdAt", sales: "salesCount" },
+    { createdAt: -1 },
+  );
+  const filter = await buildListFilter(q);
 
   const [docs, total] = await Promise.all([
     Product.find(filter).sort(sort).skip(skip).limit(limit).lean(),
@@ -117,9 +120,10 @@ const matchesRef = (ref) => (x) => x._id === ref || x.slug === ref || x.name?.to
  * also resolves (to its parent): the CSV template's "category" column is often
  * filled with "Notebooks" rather than the parent "School Stationery".
  */
-const resolveCategory = async (ref) => {
+export const resolveCategory = async (ref, preloaded = null) => {
   const wanted = String(ref).trim();
-  const cats = await Category.find().lean();
+  // A bulk import passes the categories it loaded once, instead of a query per row.
+  const cats = preloaded ?? (await Category.find().lean());
   const parent = cats.find(matchesRef(wanted));
   if (parent) return { cat: parent, impliedSub: null };
   for (const cat of cats) {
@@ -133,7 +137,7 @@ const resolveCategory = async (ref) => {
   );
 };
 
-const resolveSubcategory = (cat, ref) => {
+export const resolveSubcategory = (cat, ref) => {
   const sub = (cat.subcategories ?? []).find(matchesRef(String(ref).trim()));
   if (!sub) {
     throw ApiError.badRequest("VALIDATION_ERROR", `"${ref}" is not a subcategory of "${cat.name}"`, {
@@ -171,8 +175,8 @@ const duplicateKey = (e) => {
   });
 };
 
-const buildProductFromBody = async (body) => {
-  const { cat, impliedSub } = await resolveCategory(body.category);
+const buildProductFromBody = async (body, { categories = null } = {}) => {
+  const { cat, impliedSub } = await resolveCategory(body.category, categories);
   const sub = body.subcategory ? resolveSubcategory(cat, body.subcategory) : impliedSub;
   assertPriceWithinMrp(body.mrp, body.salePrice);
   const images = body.images ?? (body.imageUrl ? [body.imageUrl] : []);
@@ -211,8 +215,9 @@ const buildProductFromBody = async (body) => {
   };
 };
 
-export const create = async (body, req) => {
-  const data = await buildProductFromBody(body);
+/** `opts.categories`: categories already loaded (bulk import), to skip a query. */
+export const create = async (body, req, opts = {}) => {
+  const data = await buildProductFromBody(body, opts);
   try {
     const doc = await Product.create(data);
     await writeAudit({ req, action: "product.create", resource: "product", resourceId: doc._id, after: data });
@@ -222,7 +227,7 @@ export const create = async (body, req) => {
   }
 };
 
-export const update = async (id, body, req) => {
+export const update = async (id, body, req, { categories = null } = {}) => {
   const existing = await Product.findById(id);
   if (!existing) throw ApiError.notFound("NOT_FOUND", "Product not found");
   if (existing.isTest && body.status === "Active") {
@@ -261,7 +266,7 @@ export const update = async (id, body, req) => {
 
   let cat = null;
   if (body.category !== undefined) {
-    const resolved = await resolveCategory(body.category);
+    const resolved = await resolveCategory(body.category, categories);
     cat = resolved.cat;
     patch.categoryId = cat._id;
     if (body.subcategory === undefined) {
@@ -273,7 +278,7 @@ export const update = async (id, body, req) => {
   if (body.subcategory !== undefined) {
     if (body.subcategory === null) patch.subcategoryId = null;
     else {
-      cat ??= await Category.findById(existing.categoryId).lean();
+      cat ??= categories?.find((c) => c._id === existing.categoryId) ?? (await Category.findById(existing.categoryId).lean());
       if (!cat) {
         throw ApiError.badRequest("VALIDATION_ERROR", "Pick a category before choosing a subcategory", {
           field: "category",
@@ -362,59 +367,6 @@ export const lowStock = async () => {
     .limit(200)
     .lean();
   return hydrate(docs);
-};
-
-const num = (v) => {
-  if (v === undefined || String(v).trim() === "") return undefined;
-  const n = Number(String(v).replace(/[₹,\s]/g, ""));
-  return Number.isFinite(n) ? n : Number.NaN;
-};
-
-export const importProducts = async (csvText, req) => {
-  // Columns: name,brand,sku,slug,category,mrp,salePrice,stock,lowStockThreshold
-  // (+ optional subcategory, description, status, weightKg, gstRate, hsnCode).
-  const { headers, rows } = parseCsv(csvText);
-  if (rows.length === 0) return { imported: 0, failed: 0, errors: [] };
-  const col = (cols, h) => {
-    const i = headers.indexOf(h);
-    return i >= 0 ? cols[i]?.trim() : undefined;
-  };
-  let imported = 0;
-  const errors = [];
-  for (const { line, cols } of rows) {
-    try {
-      const raw = {
-        name: col(cols, "name"),
-        brand: col(cols, "brand"),
-        sku: col(cols, "sku") || undefined,
-        slug: col(cols, "slug") || undefined,
-        category: col(cols, "category"),
-        subcategory: col(cols, "subcategory") || undefined,
-        description: col(cols, "description") || undefined,
-        status: col(cols, "status") || undefined,
-        mrp: num(col(cols, "mrp")),
-        salePrice: num(col(cols, "salePrice")),
-        stock: num(col(cols, "stock")),
-        lowStockThreshold: num(col(cols, "lowStockThreshold")),
-        weightKg: num(col(cols, "weightKg")),
-        gstRate: num(col(cols, "gstRate")),
-        hsnCode: col(cols, "hsnCode") || undefined,
-      };
-      // Same rules as the Add Product form.
-      const body = createProductSchema.parse(raw);
-      // eslint-disable-next-line no-await-in-loop
-      await create(body, req);
-      imported += 1;
-    } catch (e) {
-      const issue = e?.issues?.[0];
-      errors.push({
-        row: line,
-        field: issue ? issue.path?.join(".") : e.field,
-        message: issue ? `${issue.path?.join(".") || "row"}: ${issue.message}` : e.message,
-      });
-    }
-  }
-  return { imported, failed: errors.length, errors };
 };
 
 export { toAdminProduct };

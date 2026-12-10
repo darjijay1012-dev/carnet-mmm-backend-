@@ -8,7 +8,7 @@
  * lines. Returns trimmed header names and each data row with its 1-based line
  * number in the file, so errors can point at the right row.
  */
-export const parseCsv = (text) => {
+export const parseCsv = (text, { delimiter = "," } = {}) => {
   const src = String(text ?? "").replace(/^﻿/, "");
   const records = [];
   let row = [];
@@ -42,7 +42,7 @@ export const parseCsv = (text) => {
       continue;
     }
     if (ch === '"') inQuotes = true;
-    else if (ch === ",") endField();
+    else if (ch === delimiter) endField();
     else if (ch === "\n" || ch === "\r") {
       if (ch === "\r" && src[i + 1] === "\n") i += 1;
       endRow();
@@ -56,3 +56,43 @@ export const parseCsv = (text) => {
   const [head, ...rows] = records;
   return { headers: head.cols.map((h) => h.trim()), rows };
 };
+
+/**
+ * The separator a spreadsheet used. Excel in some locales saves "CSV" with
+ * semicolons, and copy-paste exports use tabs; counted on the header line,
+ * outside quotes.
+ */
+export const detectDelimiter = (text) => {
+  const src = String(text ?? "").replace(/^\ufeff/, "");
+  const counts = { ",": 0, ";": 0, "\t": 0 };
+  let inQuotes = false;
+  for (const ch of src) {
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (!inQuotes && (ch === "\n" || ch === "\r")) break;
+    else if (!inQuotes && ch in counts) counts[ch] += 1;
+  }
+  const [best, n] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  return n > 0 ? best : ",";
+};
+
+/**
+ * Bytes of an uploaded CSV as text. Excel's "CSV UTF-8" is UTF-8; its plain
+ * "CSV" is Windows-1252, where ₹, é and smart quotes aren't valid UTF-8 and
+ * would turn into "\ufffd". Try UTF-8 strictly first, fall back to 1252.
+ */
+export const decodeCsvBuffer = (buffer) => {
+  const bytes = buffer instanceof Uint8Array ? buffer : Buffer.from(String(buffer ?? ""), "utf8");
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
+};
+
+/** One RFC 4180 cell: quoted when it holds a comma, quote or line break. */
+export const csvCell = (value) => {
+  const s = value === null || value === undefined ? "" : String(value);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+export const csvRow = (cells) => cells.map(csvCell).join(",");

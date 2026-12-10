@@ -82,6 +82,23 @@ const storageError = (e, action) => {
 
 const extFor = (mime) => ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" })[mime] ?? "bin";
 
+/**
+ * Stores image bytes on the public image storage and returns where they are.
+ * Shared by the upload endpoint and the product CSV import (images downloaded
+ * from links). Throws the same readable 503/502 errors as uploads.
+ */
+export const storeImageBuffer = async ({ buffer, mime, purpose = "product-image" }) => {
+  assertStorageReady();
+  const publicId = crypto.randomBytes(16).toString("hex");
+  const key = `${purpose}/${publicId}.${extFor(mime)}`;
+  try {
+    const result = await uploadBuffer({ key, body: buffer, contentType: mime });
+    return { url: result.url, key, publicId };
+  } catch (e) {
+    throw storageError(e, "upload");
+  }
+};
+
 export const upload = async ({ file, purpose: rawPurpose }, req) => {
   if (!file?.buffer) throw ApiError.badRequest("VALIDATION_ERROR", "Choose an image file to upload", { field: "file" });
   const purpose = normalizePurpose(rawPurpose);
