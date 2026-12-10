@@ -21,17 +21,39 @@ export const listProductsSchema = z
   })
   .passthrough();
 
-export const createProductSchema = z.object({
-  name: z.string().trim().min(1),
-  brand: z.string().trim().min(1),
-  sku: z.string().trim().min(1).optional(),
-  category: z.string().trim().min(1),
-  subcategory: z.string().trim().optional(),
-  description: z.string().default(""),
-  mrp: z.number().positive(),
-  salePrice: z.number().positive(),
-  stock: z.number().int().min(0).default(0),
-  lowStockThreshold: z.number().int().min(0).default(5),
+// "" from an untouched form field means "not given"; null means "clear it".
+const blankToUndefined = (v) => (typeof v === "string" && v.trim() === "" ? undefined : v);
+const blankToNull = (v) => (typeof v === "string" && v.trim() === "" ? null : v);
+
+const money = (label) =>
+  z
+    .number({ required_error: `${label} is required`, invalid_type_error: `${label} must be a number` })
+    .finite(`${label} must be a number`)
+    .positive(`${label} must be greater than 0`);
+
+const count = (label) =>
+  z
+    .number({ invalid_type_error: `${label} must be a number` })
+    .int(`${label} must be a whole number`)
+    .min(0, `${label} can't be negative`);
+
+const productFields = z.object({
+  name: z
+    .string({ required_error: "Product name is required" })
+    .trim()
+    .min(1, "Product name is required")
+    .max(200, "Product name must be 200 characters or fewer"),
+  brand: z.string({ required_error: "Brand is required" }).trim().min(1, "Brand is required").max(100),
+  sku: z.preprocess(blankToUndefined, z.string().trim().max(64, "SKU must be 64 characters or fewer").nullable().optional()),
+  // Category id, name or slug. A subcategory name is accepted too (CSV imports).
+  category: z.string({ required_error: "Category is required" }).trim().min(1, "Category is required"),
+  // Subcategory id, name or slug within the category; null / "" clears it.
+  subcategory: z.preprocess(blankToNull, z.string().trim().nullable().optional()),
+  description: z.preprocess((v) => (v === null ? "" : v), z.string().max(5000).default("")),
+  mrp: money("MRP"),
+  salePrice: money("Sale price"),
+  stock: count("Stock").default(0),
+  lowStockThreshold: count("Low stock threshold").default(5),
   // null clears the value (weight falls back to the store default, GST to the
   // default rate on the invoice).
   weightKg: z.number().min(0).max(1000).nullable().optional(),
@@ -51,14 +73,31 @@ export const createProductSchema = z.object({
   featured: z.boolean().default(false),
   bestSeller: z.boolean().default(false),
   newArrival: z.boolean().default(false),
-  imageUrl: z.string().url().optional(),
-  images: z.array(z.string().url()).optional(),
+  imageUrl: z.preprocess(blankToNull, z.string().url("Image URL is not valid").nullable().optional()),
+  images: z.array(z.string().url("Image URL is not valid")).max(20, "A product can have at most 20 images").optional(),
   tags: z.array(z.string()).default([]),
-  slug: z.string().trim().min(1),
+  // Optional: derived from the name (and made unique) when left out. It used
+  // to be required while the admin form treated it as optional, so creating a
+  // product without typing a slug failed with a bare "Required".
+  slug: z.preprocess(blankToUndefined, z.string().trim().max(120, "Slug must be 120 characters or fewer").optional()),
   variants: z.array(variantSchema).default([]),
 });
 
-export const updateProductSchema = createProductSchema.partial();
+const salePriceWithinMrp = (v, ctx) => {
+  if (typeof v.mrp === "number" && typeof v.salePrice === "number" && v.salePrice > v.mrp) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["salePrice"],
+      message: "Sale price can't be more than the MRP",
+    });
+  }
+};
+
+export const createProductSchema = productFields.superRefine(salePriceWithinMrp);
+
+// When only one of the two prices changes, the service checks it against the
+// stored other one.
+export const updateProductSchema = productFields.partial().superRefine(salePriceWithinMrp);
 
 export const bulkPatchSchema = z.object({
   ids: z.array(z.string()).min(1),

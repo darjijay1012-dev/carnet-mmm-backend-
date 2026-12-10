@@ -23,11 +23,13 @@ const toAdminReview = (r, productById = new Map()) => {
   const p = productById.get(r.productId);
   return {
     id: r._id,
+    productId: r.productId,
     productName: p?.name ?? r.productId,
     productImage: p?.thumbnail ?? p?.images?.[0] ?? null,
     customerName: r.userName,
     verifiedPurchase: r.verifiedPurchase,
     rating: r.rating,
+    title: r.title ?? null,
     comment: r.text,
     date: r.createdAt,
     status: STATUS_FROM_DB[r.status] ?? "Pending",

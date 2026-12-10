@@ -24,16 +24,33 @@ const ensureCollection = async (order) => {
   });
 };
 
-const toRow = (c) => ({
+const toRow = (c, orderNumber) => ({
+  id: c.orderId,
   orderId: c.orderId,
+  orderNumber: orderNumber ?? c.orderId,
   customer: c.customer,
   address: c.address,
   amount: c.amount,
   agent: c.agentName ?? "Unassigned",
   collectionStatus: c.collectionStatus,
   collected: c.collected,
+  collectedAt: c.confirmedAt ?? null,
   date: c.date,
 });
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// cod_collections stores the order's _id; the admin shows the order number.
+const withOrderNumbers = async (docs) => {
+  const ids = [...new Set(docs.map((d) => d.orderId))];
+  if (!ids.length) return [];
+  const orders = await Order.find({ _id: { $in: ids } }, { orderNumber: 1 }).lean();
+  const numbers = new Map(orders.map((o) => [String(o._id), o.orderNumber]));
+  return docs.map((d) => toRow(d, numbers.get(String(d.orderId))));
+};
+
+const orderNumberOf = async (orderId) =>
+  (await Order.findById(orderId, { orderNumber: 1 }).lean())?.orderNumber;
 
 const ensureCovered = async (filter) => {
   // Hydrate any missing rows from new COD orders that haven't been registered yet.
@@ -56,11 +73,18 @@ export const list = async (q) => {
     end.setDate(end.getDate() + 1);
     filter.date = { $gte: start, $lt: end };
   }
+  if (typeof q.search === "string" && q.search.trim()) {
+    const r = new RegExp(escapeRegex(q.search.trim()), "i");
+    const matches = await Order.find({ orderNumber: r, "payment.method": "cod" }, { _id: 1 })
+      .limit(500)
+      .lean();
+    filter.$or = [{ customer: r }, { orderId: { $in: matches.map((o) => o._id) } }];
+  }
   const [docs, total] = await Promise.all([
     CodCollection.find(filter).sort({ date: -1 }).skip(skip).limit(limit).lean(),
     CodCollection.countDocuments(filter),
   ]);
-  return { data: docs.map(toRow), meta: buildMeta(page, limit, total) };
+  return { data: await withOrderNumbers(docs), meta: buildMeta(page, limit, total) };
 };
 
 export const summary = async ({ date } = {}) => {
@@ -128,7 +152,7 @@ export const confirm = async (orderId, body, req) => {
     resourceId: doc._id,
     after: { amount: body.amount },
   });
-  return toRow(doc.toObject());
+  return toRow(doc.toObject(), await orderNumberOf(orderId));
 };
 
 export const retry = async (orderId, req) => {
@@ -142,7 +166,7 @@ export const retry = async (orderId, req) => {
   doc.failureReason = null;
   await doc.save();
   await writeAudit({ req, action: "cod.retry", resource: "cod", resourceId: doc._id });
-  return toRow(doc.toObject());
+  return toRow(doc.toObject(), await orderNumberOf(orderId));
 };
 
 export const reconcile = async (body, req) => {

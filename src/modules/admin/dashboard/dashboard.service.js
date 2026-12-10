@@ -14,6 +14,8 @@ const startOfYesterday = () => {
   d.setDate(d.getDate() - 1);
   return d;
 };
+const istDay = (d) => d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+
 const startOfNDaysAgo = (n) => {
   const d = startOfToday();
   d.setDate(d.getDate() - n);
@@ -35,6 +37,7 @@ export const stats = async () => {
     ]),
     Order.countDocuments({
       status: { $in: ["placed", "confirmed", "packed", "dispatched", "out_for_delivery"] },
+      isTest: { $ne: true },
     }),
     // "Low Stock" = low but NOT zero (stock > 0). Truly-zero items are
     // "Out of Stock". This must match the inventory list's Low Stock filter
@@ -42,6 +45,7 @@ export const stats = async () => {
     // destination agree — otherwise the count shows N but the tab is empty.
     Product.countDocuments({
       isActive: true,
+      isTest: { $ne: true },
       stock: { $gt: 0 },
       $expr: { $lte: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] },
     }),
@@ -61,6 +65,7 @@ export const stats = async () => {
     trends: {
       orders: `${pct(tCount, yCount)} vs yesterday`,
       revenue: `${tRev - yRev >= 0 ? "+" : "-"}₹${Math.abs(tRev - yRev).toLocaleString("en-IN")} vs yesterday`,
+      revenuePct: `${pct(tRev, yRev)} vs yesterday`,
       deliveries: pending > 0 ? "Needs attention" : "On track",
     },
   };
@@ -85,9 +90,12 @@ export const revenueChart = async (period = "7D") => {
   for (let i = 0; i < days; i += 1) {
     const d = new Date(since);
     d.setDate(since.getDate() + i);
-    const key = d.toISOString().slice(0, 10);
+    // Buckets are grouped by the IST calendar day, so key by the IST day too
+    // (toISOString() is the UTC day, which is a day early on an IST server).
+    const key = istDay(d);
     out.push({
-      date: d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
+      date: d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "Asia/Kolkata" }),
+      isoDate: key,
       revenue: map.get(key) ?? 0,
     });
   }
@@ -131,6 +139,9 @@ export const categoryOrders = async () => {
 
 const orderToCard = (o) => ({
   id: o.orderNumber ?? o._id,
+  orderNumber: o.orderNumber ?? o._id,
+  internalId: o._id,
+  paymentStatus: o.payment?.status ?? null,
   customer: o.address?.name ?? "—",
   customerPhone: o.address?.phone ?? "",
   city: o.address?.city ?? "",
@@ -142,7 +153,10 @@ const orderToCard = (o) => ({
 });
 
 export const recentOrders = async (limit = 8) => {
-  const docs = await Order.find().sort({ placedAt: -1 }).limit(limit).lean();
+  const docs = await Order.find({ isTest: { $ne: true } })
+    .sort({ placedAt: -1 })
+    .limit(Math.min(Math.max(limit, 1), 50))
+    .lean();
   return docs.map(orderToCard);
 };
 
@@ -160,10 +174,11 @@ export const topProducts = async (limit = 6) => {
       },
     },
     { $sort: { revenue: -1 } },
-    { $limit: limit },
+    { $limit: Math.min(Math.max(limit, 1), 50) },
   ]);
   return rows.map((r, i) => ({
     rank: i + 1,
+    productId: r._id,
     name: r.name,
     unitsSold: r.unitsSold,
     revenue: r.revenue,
