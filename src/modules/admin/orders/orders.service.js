@@ -152,11 +152,20 @@ const buildFilter = (q) => {
   if (q.paymentMethod && q.paymentMethod !== "All") {
     f["payment.method"] = PAYMENT_METHOD_TO_DB(q.paymentMethod);
   }
-  if (q.city) f["address.city"] = new RegExp(`^${q.city}$`, "i");
+  if (q.city) f["address.city"] = new RegExp(`^${q.city.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
   if (q.dateFrom || q.dateTo) {
     f.placedAt = {};
     if (q.dateFrom) f.placedAt.$gte = new Date(q.dateFrom);
-    if (q.dateTo) f.placedAt.$lte = new Date(q.dateTo);
+    if (q.dateTo) {
+      // "2026-03-01" means the whole of that day, not its first instant.
+      const to = new Date(q.dateTo);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(q.dateTo)) {
+        to.setUTCDate(to.getUTCDate() + 1);
+        f.placedAt.$lt = to;
+      } else {
+        f.placedAt.$lte = to;
+      }
+    }
   }
   if (q.search) {
     const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
@@ -362,7 +371,9 @@ export const updateInternalNote = async (id, { internalNote }, req) => {
     resourceId: doc._id,
     after: { internalNote },
   });
-  return toOrder(doc.toObject());
+  // The full detail (refunds, return request, timeline), same as GET /:id, so
+  // the order page doesn't lose those sections after saving a note.
+  return getById(doc._id);
 };
 
 export const cancel = async (id, { reason, refund }, req) => {
@@ -564,6 +575,5 @@ export const shipmentAction = async (id, { action }, req) => {
     throw ApiError.badGateway("SHIPROCKET_ERROR", err.message);
   }
   await writeAudit({ req, action: `order.shipment_${action}`, resource: "order", resourceId: doc._id, meta: { awb: doc.awb } });
-  const fresh = await findOrderByAnyId(id);
-  return { order: toOrder(fresh.toObject()), labelUrl };
+  return { order: await getById(doc._id), labelUrl };
 };

@@ -10,6 +10,7 @@ import { courierLabel } from "../../../services/couriers.js";
 import { syncTracking } from "../../order/shipping.service.js";
 
 const toDelivery = (o) => ({
+  id: o._id,
   orderId: o.orderNumber ?? o._id,
   customer: o.address?.name ?? "—",
   address: [o.address?.line1, o.address?.city].filter(Boolean).join(", "),
