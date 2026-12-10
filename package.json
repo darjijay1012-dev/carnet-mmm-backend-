@@ -23,7 +23,8 @@
     "email:preview": "node scripts/email-preview.js",
     "fix:store-settings": "node scripts/fix-store-settings.js",
     "cleanup:qa-data": "node scripts/cleanup-qa-data.js",
-    "reset:store": "node scripts/reset-store-data.js"
+    "reset:store": "node scripts/reset-store-data.js",
+    "reset:orders-admins": "node scripts/reset-orders-and-admins.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.658.0",
