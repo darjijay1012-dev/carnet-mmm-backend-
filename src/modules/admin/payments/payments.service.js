@@ -11,17 +11,49 @@ const methodFromOrder = (o) =>
 const toPayment = (o) => ({
   id: o.payment?._id ?? `pmt_${o._id}`,
   orderId: o.orderNumber ?? o._id,
+  orderNumber: o.orderNumber ?? o._id,
+  orderRef: o._id,
   customer: o.address?.name ?? "—",
   amount: o.total,
   method: methodFromOrder(o),
   gatewayId: o.payment?.razorpayPaymentId ?? null,
+  gatewayOrderId: o.payment?.razorpayOrderId ?? null,
   status: PAYMENT_STATUS_FROM_DB[o.payment?.status] ?? "Pending",
   date: o.payment?.paidAt ?? o.placedAt ?? o.createdAt,
 });
 
+// "UPI" → gatewayMethod "upi", "Pay Later" → "paylater".
+const GATEWAY_METHOD_FILTER = {
+  UPI: "upi",
+  Card: "card",
+  Netbanking: "netbanking",
+  Wallet: "wallet",
+  EMI: "emi",
+  "Pay Later": "paylater",
+};
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** "2026-03-01" is the whole day; a full timestamp is used as given. */
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const parseDate = (value, endOfDay) => {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) {
+    throw ApiError.badRequest("VALIDATION_ERROR", `"${value}" isn't a valid date`);
+  }
+  if (endOfDay && DATE_ONLY.test(value)) d.setUTCDate(d.getUTCDate() + 1);
+  return d;
+};
+
 const buildFilter = (q) => {
   const f = {};
-  if (q.method && q.method !== "All") f["payment.method"] = PAYMENT_METHOD_TO_DB(q.method);
+  if (q.method && q.method !== "All") {
+    f["payment.method"] = PAYMENT_METHOD_TO_DB(q.method);
+    const gateway = GATEWAY_METHOD_FILTER[q.method];
+    // Stored as Razorpay reports it ("upi", "card", …); match regardless of case.
+    if (gateway) f["payment.gatewayMethod"] = new RegExp(`^${gateway}$`, "i");
+  }
   if (q.status && q.status !== "All") {
     const inverse = {
       Captured: ["paid", "authorized"],
@@ -33,8 +65,20 @@ const buildFilter = (q) => {
   }
   if (q.dateFrom || q.dateTo) {
     f.placedAt = {};
-    if (q.dateFrom) f.placedAt.$gte = new Date(q.dateFrom);
-    if (q.dateTo) f.placedAt.$lte = new Date(q.dateTo);
+    const from = parseDate(q.dateFrom, false);
+    const to = parseDate(q.dateTo, true);
+    if (from) f.placedAt.$gte = from;
+    if (to) f.placedAt[DATE_ONLY.test(q.dateTo) ? "$lt" : "$lte"] = to;
+  }
+  if (typeof q.search === "string" && q.search.trim()) {
+    const r = new RegExp(escapeRegex(q.search.trim()), "i");
+    f.$or = [
+      { orderNumber: r },
+      { "address.name": r },
+      { "address.phone": r },
+      { "payment.razorpayPaymentId": r },
+      { "payment.razorpayOrderId": r },
+    ];
   }
   return f;
 };
@@ -208,13 +252,22 @@ export const refund = async (id, body, req) => {
 
 export const exportCsv = async (q) => {
   const filter = buildFilter(q);
-  const docs = await Order.find(filter).limit(10000).lean();
-  const headers = ["paymentId", "orderId", "customer", "amount", "method", "status", "date"];
+  const docs = await Order.find(filter).sort({ placedAt: -1 }).limit(10000).lean();
+  const headers = ["paymentId", "orderId", "customer", "amount", "method", "status", "gatewayId", "date"];
   const lines = [headers.join(",")];
   for (const o of docs) {
     const p = toPayment(o);
     lines.push(
-      [p.id, p.orderId, JSON.stringify(p.customer), p.amount, p.method, p.status, new Date(p.date).toISOString()].join(","),
+      [
+        p.id,
+        p.orderId,
+        JSON.stringify(p.customer),
+        p.amount,
+        p.method,
+        p.status,
+        p.gatewayId ?? "",
+        p.date ? new Date(p.date).toISOString() : "",
+      ].join(","),
     );
   }
   return { content: lines.join("\n"), filename: `payments-${Date.now()}.csv` };
