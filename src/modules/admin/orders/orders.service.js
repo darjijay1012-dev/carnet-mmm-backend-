@@ -3,6 +3,7 @@ import Order, { Refund, Return } from "../../order/order.model.js";
 import { moveOrderStock } from "../../product/stock.js";
 import User from "../../user/user.model.js";
 import ApiError from "../../../utils/ApiError.js";
+import { betweenDays } from "../../../utils/shopDay.js";
 import logger from "../../../config/logger.js";
 import { advanceTimeline } from "../../order/timeline.util.js";
 import {
@@ -146,12 +147,9 @@ const buildFilter = (q) => {
   if (q.paymentMethod && q.paymentMethod !== "All") {
     f["payment.method"] = PAYMENT_METHOD_TO_DB(q.paymentMethod);
   }
-  if (q.city) f["address.city"] = new RegExp(`^${q.city}$`, "i");
-  if (q.dateFrom || q.dateTo) {
-    f.placedAt = {};
-    if (q.dateFrom) f.placedAt.$gte = new Date(q.dateFrom);
-    if (q.dateTo) f.placedAt.$lte = new Date(q.dateTo);
-  }
+  if (q.city) f["address.city"] = new RegExp(`^${q.city.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+  const placed = betweenDays(q.dateFrom, q.dateTo);
+  if (placed) f.placedAt = placed;
   if (q.search) {
     const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     f.$or = [
@@ -356,7 +354,9 @@ export const updateInternalNote = async (id, { internalNote }, req) => {
     resourceId: doc._id,
     after: { internalNote },
   });
-  return toOrder(doc.toObject());
+  // The full detail (refunds, return request, timeline), same as GET /:id, so
+  // the order page doesn't lose those sections after saving a note.
+  return getById(doc._id);
 };
 
 export const cancel = async (id, { reason, refund }, req) => {
@@ -558,6 +558,5 @@ export const shipmentAction = async (id, { action }, req) => {
     throw ApiError.badGateway("SHIPROCKET_ERROR", err.message);
   }
   await writeAudit({ req, action: `order.shipment_${action}`, resource: "order", resourceId: doc._id, meta: { awb: doc.awb } });
-  const fresh = await findOrderByAnyId(id);
-  return { order: toOrder(fresh.toObject()), labelUrl };
+  return { order: await getById(doc._id), labelUrl };
 };

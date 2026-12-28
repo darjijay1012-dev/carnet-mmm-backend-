@@ -46,6 +46,7 @@ export const cancelOrderSchema = z.object({
 
 export const exportSchema = z.object({
   type: z.enum(["regular", "bulk"]).optional(),
+  search: z.string().trim().optional(),
   status: z.union([z.enum(ADMIN_ORDER_STATUSES), z.literal("All")]).optional(),
   dateFrom: z.string().optional(),
   dateTo: z.string().optional(),

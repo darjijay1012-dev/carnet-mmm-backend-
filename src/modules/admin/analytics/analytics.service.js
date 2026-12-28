@@ -3,16 +3,51 @@ import User from "../../user/user.model.js";
 import Category from "../../category/category.model.js";
 import { DAY_MS, shopDayKey, shopDayLabel, startOfShopDay } from "../../../utils/shopDay.js";
 
-const daysFromPeriod = (period) =>
-  period === "90D" ? 90 : period === "7D" ? 7 : 30;
+const PRESET_DAYS = { "7d": 7, "30d": 30, "90d": 90, "7D": 7, "30D": 30, "90D": 90 };
+const MAX_DAYS = 366 * 2;
 
-const periodWindow = (period) => {
-  const days = daysFromPeriod(period);
-  const end = new Date(startOfShopDay().getTime() + DAY_MS - 1);
-  const start = startOfShopDay(days - 1);
-  const prevStart = new Date(start.getTime() - days * DAY_MS);
+/** The shop day a request names ("2026-03-01" or a full timestamp). */
+const shopDayOf = (value) => startOfShopDay(0, new Date(value));
+
+/**
+ * The window a request asks for, plus the equally long window just before it
+ * (for "vs previous period"). Accepts what the admin sends —
+ * `{ range: "7d"|"30d"|"90d"|"ytd"|"custom", from, to }` — and the older
+ * `{ period: "7D"|"30D"|"90D" }`. Every analytics endpoint reads it, so the
+ * charts follow the date range picked on the page instead of a fixed 30 days.
+ * Days are the shop's (Indian time), whatever clock the server runs on.
+ */
+export const resolveWindow = (q = {}, fallbackDays = 30) => {
+  const { range, from, to, period } = q;
+  let start;
+  let last;
+  if (from && to && !Number.isNaN(Date.parse(from)) && !Number.isNaN(Date.parse(to))) {
+    // Picked backwards: use the same two days the other way round.
+    [start, last] = [shopDayOf(from), shopDayOf(to)].sort((a, b) => a - b);
+  } else {
+    last = startOfShopDay();
+    start =
+      range === "ytd"
+        ? shopDayOf(`${shopDayKey(last).slice(0, 4)}-01-01`)
+        : startOfShopDay((PRESET_DAYS[range] ?? PRESET_DAYS[period] ?? fallbackDays) - 1);
+  }
+  const end = new Date(last.getTime() + DAY_MS - 1);
+  let days = Math.round((last - start) / DAY_MS) + 1;
+  if (days > MAX_DAYS) {
+    days = MAX_DAYS;
+    start = new Date(last.getTime() - (days - 1) * DAY_MS);
+  }
   const prevEnd = new Date(start.getTime() - 1);
+  const prevStart = new Date(start.getTime() - days * DAY_MS);
   return { start, end, prevStart, prevEnd, days };
+};
+
+const wantsCompare = (compare) => compare === undefined || compare === true || compare === "true";
+
+/** Signed whole-number percentage change, as a number. */
+const pctNumber = (cur, prev) => {
+  if (!prev) return cur > 0 ? 100 : 0;
+  return Math.round(((cur - prev) / prev) * 1000) / 10;
 };
 
 const pct = (cur, prev) => {
@@ -42,16 +77,19 @@ const aggregateWindow = async (start, end) => {
   };
 };
 
-export const kpis = async ({ period = "30D", compare = "false" }) => {
-  const { start, end, prevStart, prevEnd } = periodWindow(period);
-  const [cur, prev, returningRows] = await Promise.all([
+export const kpis = async (q = {}) => {
+  const { start, end, prevStart, prevEnd } = resolveWindow(q);
+  const compare = wantsCompare(q.compare);
+  const [cur, prev, returningRows, newCustomers, prevNewCustomers] = await Promise.all([
     aggregateWindow(start, end),
-    compare === "true" ? aggregateWindow(prevStart, prevEnd) : Promise.resolve({ revenue: 0, orders: 0, aov: 0 }),
+    compare ? aggregateWindow(prevStart, prevEnd) : Promise.resolve({ revenue: 0, orders: 0, aov: 0 }),
     Order.aggregate([
       { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
       { $group: { _id: "$userId", c: { $sum: 1 } } },
       { $group: { _id: null, total: { $sum: 1 }, repeat: { $sum: { $cond: [{ $gt: ["$c", 1] }, 1, 0] } } } },
     ]),
+    User.countDocuments({ createdAt: { $gte: start, $lte: end } }),
+    compare ? User.countDocuments({ createdAt: { $gte: prevStart, $lte: prevEnd } }) : Promise.resolve(0),
   ]);
   const rr = returningRows[0];
   const returning = rr?.total ? Math.round((rr.repeat / rr.total) * 100) : 0;
@@ -60,8 +98,21 @@ export const kpis = async ({ period = "30D", compare = "false" }) => {
     totalOrders: cur.orders,
     avgOrderValue: cur.aov,
     returningCustomers: returning,
+    // Names the admin's Analytics page reads.
+    ordersCount: cur.orders,
+    averageOrderValue: cur.aov,
+    customersAcquired: newCustomers,
+    activeCustomers: cur.uniqueUsers,
+    ...(compare
+      ? {
+          revenueDelta: pctNumber(cur.revenue, prev.revenue),
+          ordersDelta: pctNumber(cur.orders, prev.orders),
+          aovDelta: pctNumber(cur.aov, prev.aov),
+          customersDelta: pctNumber(newCustomers, prevNewCustomers),
+        }
+      : {}),
     trends:
-      compare === "true"
+      compare
         ? {
             revenue: pct(cur.revenue, prev.revenue),
             orders: pct(cur.orders, prev.orders),
@@ -72,8 +123,9 @@ export const kpis = async ({ period = "30D", compare = "false" }) => {
   };
 };
 
-export const dailyRevenue = async ({ period = "7D", compare = "false" }) => {
-  const { start, end, prevStart, prevEnd, days } = periodWindow(period);
+export const dailyRevenue = async (q = {}) => {
+  const { start, end, prevStart, prevEnd, days } = resolveWindow(q, 7);
+  const compare = q.compare === true || q.compare === "true";
   const grp = (from, to) =>
     Order.aggregate([
       { $match: { placedAt: { $gte: from, $lte: to }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
@@ -81,28 +133,35 @@ export const dailyRevenue = async ({ period = "7D", compare = "false" }) => {
         $group: {
           _id: { $dateToString: { format: "%Y-%m-%d", date: "$placedAt", timezone: "Asia/Kolkata" } },
           v: { $sum: "$total" },
+          n: { $sum: 1 },
         },
       },
     ]);
-  const [curRows, prevRows] = await Promise.all([grp(start, end), compare === "true" ? grp(prevStart, prevEnd) : Promise.resolve([])]);
-  const cur = new Map(curRows.map((r) => [r._id, r.v]));
+  const [curRows, prevRows] = await Promise.all([grp(start, end), compare ? grp(prevStart, prevEnd) : Promise.resolve([])]);
+  const cur = new Map(curRows.map((r) => [r._id, r]));
   const prev = new Map(prevRows.map((r) => [r._id, r.v]));
 
   const out = [];
   for (let i = 0; i < days; i += 1) {
     const d = new Date(start.getTime() + i * DAY_MS);
-    const prevKey = shopDayKey(new Date(prevStart.getTime() + i * DAY_MS));
+    const key = shopDayKey(d);
+    const row = cur.get(key);
+    const previous = compare ? (prev.get(shopDayKey(new Date(prevStart.getTime() + i * DAY_MS))) ?? 0) : undefined;
     out.push({
       date: shopDayLabel(d),
-      current: cur.get(shopDayKey(d)) ?? 0,
-      previous: compare === "true" ? (prev.get(prevKey) ?? 0) : undefined,
+      isoDate: key,
+      current: row?.v ?? 0,
+      previous,
+      revenue: row?.v ?? 0,
+      orders: row?.n ?? 0,
+      previousRevenue: previous,
     });
   }
   return out;
 };
 
-export const categoryRevenue = async ({ period = "30D" }) => {
-  const { start, end } = periodWindow(period);
+export const categoryRevenue = async (q = {}) => {
+  const { start, end } = resolveWindow(q);
   const rows = await Order.aggregate([
     { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     { $unwind: "$items" },
@@ -114,8 +173,9 @@ export const categoryRevenue = async ({ period = "30D" }) => {
   return rows.map((r) => ({ name: byId.get(r._id) ?? "Uncategorised", revenue: r.revenue }));
 };
 
-export const topProducts = async ({ period = "30D", limit = 10 }) => {
-  const { start, end, prevStart, prevEnd } = periodWindow(period);
+export const topProducts = async (q = {}) => {
+  const { limit = 10 } = q;
+  const { start, end, prevStart, prevEnd } = resolveWindow(q);
   const grp = (from, to) =>
     Order.aggregate([
       { $match: { placedAt: { $gte: from, $lte: to }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
@@ -144,12 +204,24 @@ export const topProducts = async ({ period = "30D", limit = 10 }) => {
     }));
 };
 
-export const prepaidVsCod = async ({ months = 6 }) => {
-  const n = Math.min(24, Math.max(1, Number(months) || 6));
-  const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth() - (n - 1), 1);
+export const prepaidVsCod = async (q = {}) => {
+  // A custom range shows the months it spans; otherwise the last `months` (6).
+  // Months are counted (year * 12 + month) in the shop's time, like the rows.
+  const monthOf = (d) => {
+    const [y, m] = shopDayKey(d).split("-").map(Number);
+    return y * 12 + m - 1;
+  };
+  let end = new Date();
+  let n = Math.min(24, Math.max(1, Number(q.months) || 6));
+  if (q.from && q.to && !Number.isNaN(Date.parse(q.from)) && !Number.isNaN(Date.parse(q.to))) {
+    const w = resolveWindow(q);
+    end = w.end;
+    n = Math.min(24, monthOf(end) - monthOf(w.start) + 1);
+  }
+  const first = monthOf(end) - n + 1;
+  const start = startOfShopDay(0, new Date(Date.UTC(Math.floor(first / 12), first % 12, 1)));
   const rows = await Order.aggregate([
-    { $match: { placedAt: { $gte: start }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
+    { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     {
       $group: {
         _id: {
@@ -172,11 +244,11 @@ export const prepaidVsCod = async ({ months = 6 }) => {
   }
   const out = [];
   for (let i = 0; i < n; i += 1) {
-    const d = new Date(start.getFullYear(), start.getMonth() + i, 1);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const d = new Date(Date.UTC(Math.floor((first + i) / 12), (first + i) % 12, 1));
+    const key = d.toISOString().slice(0, 7);
     const b = buckets.get(key) ?? { month: key, prepaid: 0, cod: 0 };
     out.push({
-      month: d.toLocaleString("en-IN", { month: "short" }),
+      month: d.toLocaleString("en-IN", { month: "short", timeZone: "UTC" }),
       prepaid: b.prepaid,
       cod: b.cod,
     });
@@ -184,8 +256,8 @@ export const prepaidVsCod = async ({ months = 6 }) => {
   return out;
 };
 
-export const customerAcquisition = async ({ period = "30D" }) => {
-  const { start, end, days } = periodWindow(period);
+export const customerAcquisition = async (q = {}) => {
+  const { start, end, days } = resolveWindow(q);
   const rows = await User.aggregate([
     { $match: { createdAt: { $gte: start, $lte: end } } },
     {
@@ -210,8 +282,8 @@ export const customerAcquisition = async ({ period = "30D" }) => {
   return out;
 };
 
-export const newVsReturning = async ({ period = "30D" }) => {
-  const { start, end } = periodWindow(period);
+export const newVsReturning = async (q = {}) => {
+  const { start, end } = resolveWindow(q);
   const rows = await Order.aggregate([
     { $match: { placedAt: { $gte: start, $lte: end }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     { $group: { _id: "$userId", c: { $sum: 1 }, revenue: { $sum: "$total" } } },
@@ -231,28 +303,9 @@ export const newVsReturning = async ({ period = "30D" }) => {
     }
   }
   return [
-    { name: "Returning", value: total ? Math.round((returningC / total) * 100) : 0, revenue: returningR },
-    { name: "New", value: total ? Math.round((newC / total) * 100) : 0, revenue: newR },
+    { name: "Returning", value: total ? Math.round((returningC / total) * 100) : 0, revenue: returningR, count: returningC },
+    { name: "New", value: total ? Math.round((newC / total) * 100) : 0, revenue: newR, count: newC },
   ];
-};
-
-/**
- * Resolve an export window from whatever the client sends. The admin frontend
- * sends `{ range: "7d"|"30d"|"90d"|"custom", from, to }`; older callers send
- * `{ period: "7D"|"30D"|"90D" }`. We accept all of them so the exported file
- * always reflects the date range the user is actually looking at.
- */
-const resolveExportWindow = ({ range, from, to, period } = {}) => {
-  if (from && to) {
-    const start = startOfShopDay(0, new Date(from));
-    const end = new Date(startOfShopDay(0, new Date(to)).getTime() + DAY_MS - 1);
-    return { start, end, label: `${from}_to_${to}`, days: null };
-  }
-  const daysMap = { "7d": 7, "30d": 30, "90d": 90, "7D": 7, "30D": 30, "90D": 90 };
-  const days = daysMap[range] ?? daysMap[period] ?? 30;
-  const end = new Date(startOfShopDay().getTime() + DAY_MS - 1);
-  const start = startOfShopDay(days - 1);
-  return { start, end, label: range ?? period ?? `${days}d`, days };
 };
 
 // RFC-4180 CSV cell: quote when it contains a comma, quote, or newline.
@@ -269,7 +322,9 @@ const csvRow = (cells) => cells.map(csvCell).join(",");
  * type" — the file now downloads as `.csv` and opens correctly everywhere.
  */
 export const exportCsv = async (query = {}) => {
-  const { start, end, label } = resolveExportWindow(query);
+  const { start, end } = resolveWindow(query);
+  const label =
+    query.from && query.to ? `${query.from}_to_${query.to}` : query.range ?? query.period ?? "30d";
 
   const [summaryRows, dailyRows, topRows, catAggRows] = await Promise.all([
     Order.aggregate([
@@ -357,10 +412,10 @@ export const exportCsv = async (query = {}) => {
   return { content, filename: `carnet-analytics-${label}-${Date.now()}.csv` };
 };
 
-export const exportPdf = async ({ period = "30D" }) => {
+export const exportPdf = async ({ period = "30D", ...rest } = {}) => {
   // Real PDF generation deferred — return a stub CSV-style buffer the frontend
   // can treat as a downloadable artefact while the proper PDF renderer ships.
-  const k = await kpis({ period, compare: "true" });
+  const k = await kpis({ ...rest, period, compare: "true" });
   const body = JSON.stringify({ period, kpis: k }, null, 2);
   return { content: body, filename: `analytics-${period}-${Date.now()}.pdf.txt`, mime: "text/plain" };
 };

@@ -29,10 +29,26 @@ const getClient = () => {
   return client;
 };
 
-const publicUrlFor = (key) =>
-  env.CDN_BASE_URL
-    ? `${env.CDN_BASE_URL.replace(/\/$/, "")}/${key}`
-    : `https://${env.S3_BUCKET}.s3.${env.AWS_REGION}.amazonaws.com/${key}`;
+/** True when public uploads can actually reach a bucket. */
+export const isStorageConfigured = () =>
+  Boolean(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY && env.S3_BUCKET);
+
+let warnedNoCdn = false;
+const publicUrlFor = (key) => {
+  if (env.CDN_BASE_URL) return `${env.CDN_BASE_URL.replace(/\/$/, "")}/${key}`;
+  if (env.S3_ENDPOINT) {
+    // S3-compatible store (R2, MinIO…): the amazonaws.com host below doesn't
+    // exist for it. Path-style under the endpoint is the closest real URL, but
+    // stores like R2 only serve public reads from their public domain, so set
+    // CDN_BASE_URL to that.
+    if (!warnedNoCdn) {
+      warnedNoCdn = true;
+      logger.warn("S3_ENDPOINT is set without CDN_BASE_URL; image URLs may not be publicly readable");
+    }
+    return `${env.S3_ENDPOINT.replace(/\/$/, "")}/${env.S3_BUCKET}/${key}`;
+  }
+  return `https://${env.S3_BUCKET}.s3.${env.AWS_REGION}.amazonaws.com/${key}`;
+};
 
 export const uploadBuffer = async ({ key, body, contentType }) => {
   const s3 = getClient();

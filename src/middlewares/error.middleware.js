@@ -29,6 +29,18 @@ const fromMongoose = (err) => {
   return null;
 };
 
+// express.json() / urlencoded() errors carry `type` and `status`; without this
+// an oversized or malformed body surfaced as a 500 "Something went wrong".
+export const fromBodyParser = (err) => {
+  if (err?.type === "entity.too.large") {
+    return new ApiError(413, "PAYLOAD_TOO_LARGE", "The request is too large. Upload images as files instead of embedding them.");
+  }
+  if (err?.type === "entity.parse.failed") {
+    return new ApiError(400, "INVALID_JSON", "The request body is not valid JSON");
+  }
+  return null;
+};
+
 export default function errorHandler(err, req, res, _next) {
   let apiErr;
 
@@ -37,7 +49,7 @@ export default function errorHandler(err, req, res, _next) {
   } else if (err instanceof ZodError) {
     apiErr = fromZod(err);
   } else {
-    apiErr = fromMongoose(err);
+    apiErr = fromBodyParser(err) ?? fromMongoose(err);
   }
 
   if (!apiErr) {

@@ -11,6 +11,8 @@ export const listSchema = z
   })
   .passthrough();
 
-export const rejectSchema = z.object({ reason: z.string().trim().min(1) });
-export const flagSchema = z.object({ reason: z.string().trim().min(1) });
+// The admin's Reject / Flag buttons have no reason field, so a reason is
+// optional (it used to be required, and every click failed with "Required").
+export const rejectSchema = z.object({ reason: z.string().trim().max(500).optional().default("Rejected by admin") });
+export const flagSchema = z.object({ reason: z.string().trim().max(500).optional().default("Flagged by admin") });
 export const replySchema = z.object({ text: z.string().trim().min(1).max(2000) });

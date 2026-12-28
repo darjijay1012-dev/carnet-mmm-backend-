@@ -34,4 +34,11 @@ export const createSchema = z.object({
 
 export const updateSchema = createSchema.partial();
 export const toggleSchema = z.object({ active: z.boolean() });
-export const reorderSchema = z.object({ order: z.array(z.string()).min(1) });
+// API_SPEC documents `{ order }`; older admin builds posted `{ ids }`. Accept both.
+export const reorderSchema = z
+  .object({
+    order: z.array(z.string().min(1)).optional(),
+    ids: z.array(z.string().min(1)).optional(),
+  })
+  .transform((v) => ({ order: v.order ?? v.ids ?? [] }))
+  .refine((v) => v.order.length > 0, { message: "Send the banner ids in their new order", path: ["order"] });

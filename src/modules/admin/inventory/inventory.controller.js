@@ -25,8 +25,8 @@ export const importCsv = asyncHandler(async (req, res) =>
   ok(res, await svc.importCsv(req.file?.buffer?.toString("utf8") ?? "")),
 );
 
-export const exportCsv = asyncHandler(async (_req, res) => {
-  const { content, filename } = await svc.exportCsv();
+export const exportCsv = asyncHandler(async (req, res) => {
+  const { content, filename } = await svc.exportCsv(req.body ?? {});
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
   res.status(200).send(content);

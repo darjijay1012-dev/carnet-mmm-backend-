@@ -1,6 +1,6 @@
 import { Router } from "express";
 import validate from "../../../middlewares/validate.middleware.js";
-import { requireAdmin, requirePerms } from "../admin.middleware.js";
+import { requireAdmin, requireAnyPerm, requirePerms } from "../admin.middleware.js";
 import * as ctl from "./settings.controller.js";
 import { pincodeCheckSchema, shiprocketTestSchema, updateSettingsSchema } from "./settings.validation.js";
 
@@ -13,6 +13,12 @@ router.post("/payments/test-razorpay", requirePerms("settings:write"), ctl.testR
 router.post("/shipping/test-shiprocket", requirePerms("settings:write"), validate({ body: shiprocketTestSchema }), ctl.testShiprocket);
 router.get("/shipping/pickup-locations", requirePerms("settings:read"), ctl.shiprocketPickupLocations);
 router.post("/notifications/test-smtp", requirePerms("settings:write"), ctl.testSmtp);
-router.post("/pincode-check", requirePerms("settings:read"), validate({ body: pincodeCheckSchema }), ctl.pincodeCheck);
+// Used by the Delivery Zones page too, so zone managers can check a pincode.
+router.post(
+  "/pincode-check",
+  requireAnyPerm("settings:read", "zones:read"),
+  validate({ body: pincodeCheckSchema }),
+  ctl.pincodeCheck,
+);
 
 export default router;

@@ -20,6 +20,21 @@ const baseCustomer = (u, stats = {}) => ({
   status: u.isBlocked ? "Blocked" : "Active",
 });
 
+const escapeRegex = (v) => String(v).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Shared by the list and the CSV export, so an export matches what's on screen.
+const buildFilter = (q = {}) => {
+  const filter = {};
+  // Escaped: a "(" in the city box used to throw an invalid-RegExp 500.
+  if (q.city && q.city !== "All") filter.city = new RegExp(escapeRegex(q.city), "i");
+  if (q.status && q.status !== "All") filter.isBlocked = q.status === "Blocked";
+  if (q.search) {
+    const r = new RegExp(escapeRegex(q.search), "i");
+    filter.$or = [{ name: r }, { phone: r }, { email: r }, { city: r }];
+  }
+  return filter;
+};
+
 export const list = async (q) => {
   const { page, limit, skip } = parsePagination(q);
   const sort = parseSort(
@@ -27,13 +42,7 @@ export const list = async (q) => {
     { name: "name", joinDate: "createdAt", totalSpent: "totalSpent" },
     { createdAt: -1 },
   );
-  const filter = {};
-  if (q.city && q.city !== "All") filter.city = new RegExp(`^${q.city}$`, "i");
-  if (q.status && q.status !== "All") filter.isBlocked = q.status === "Blocked";
-  if (q.search) {
-    const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-    filter.$or = [{ name: r }, { phone: r }, { email: r }, { city: r }];
-  }
+  const filter = buildFilter(q);
 
   const [users, total] = await Promise.all([
     User.find(filter).sort(sort).skip(skip).limit(limit).lean(),
@@ -137,8 +146,8 @@ export const updateStatus = async (id, { status, reason }, req) => {
   return baseCustomer(u.toObject());
 };
 
-export const exportCsv = async () => {
-  const docs = await User.find().limit(10000).lean();
+export const exportCsv = async (q = {}) => {
+  const docs = await User.find(buildFilter(q)).limit(10000).lean();
   const headers = ["id", "name", "phone", "email", "city", "joinDate", "status"];
   const lines = [headers.join(",")];
   for (const u of docs) {

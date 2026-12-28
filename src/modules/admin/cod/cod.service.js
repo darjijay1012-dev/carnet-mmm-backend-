@@ -39,8 +39,9 @@ const ensureCollection = async (order) => {
 };
 
 const toRow = (c, orderNumber) => ({
+  id: c.orderId,
   orderId: c.orderId,
-  ...(orderNumber ? { orderNumber } : {}),
+  orderNumber: orderNumber ?? c.orderId,
   customer: c.customer,
   address: c.address,
   amount: c.amount,
@@ -50,6 +51,20 @@ const toRow = (c, orderNumber) => ({
   collectedAt: c.confirmedAt ?? null,
   date: c.date,
 });
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// cod_collections stores the order's _id; the admin shows the order number.
+const withOrderNumbers = async (docs) => {
+  const ids = [...new Set(docs.map((d) => d.orderId))];
+  if (!ids.length) return [];
+  const orders = await Order.find({ _id: { $in: ids } }, { orderNumber: 1 }).lean();
+  const numbers = new Map(orders.map((o) => [String(o._id), o.orderNumber]));
+  return docs.map((d) => toRow(d, numbers.get(String(d.orderId))));
+};
+
+const orderNumberOf = async (orderId) =>
+  (await Order.findById(orderId, { orderNumber: 1 }).lean())?.orderNumber;
 
 const ensureCovered = async (filter) => {
   // Hydrate any missing rows from new COD orders that haven't been registered yet.
@@ -69,8 +84,8 @@ export const list = async (q) => {
   if (q.zone) filter.zone = q.zone;
   if (q.status && q.status !== "All") filter.collectionStatus = q.status;
   if (q.search?.trim()) {
-    const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-    const orders = await Order.find({ "payment.method": "cod", orderNumber: r }).select("_id").limit(200).lean();
+    const r = new RegExp(escapeRegex(q.search.trim()), "i");
+    const orders = await Order.find({ "payment.method": "cod", orderNumber: r }).select("_id").limit(500).lean();
     filter.$or = [
       { customer: r },
       { address: r },
@@ -78,21 +93,15 @@ export const list = async (q) => {
     ];
   }
   if (q.date) {
-    const start = new Date(q.date);
-    start.setHours(0, 0, 0, 0);
-    const end = new Date(start);
-    end.setDate(end.getDate() + 1);
-    filter.date = { $gte: start, $lt: end };
+    // The same day as the totals above the list.
+    const start = startOfShopDay(0, new Date(q.date));
+    filter.date = { $gte: start, $lt: new Date(start.getTime() + DAY_MS) };
   }
   const [docs, total] = await Promise.all([
     CodCollection.find(filter).sort({ date: -1 }).skip(skip).limit(limit).lean(),
     CodCollection.countDocuments(filter),
   ]);
-  const orders = await Order.find({ _id: mongoose.trusted({ $in: docs.map((d) => d.orderId) }) })
-    .select("orderNumber")
-    .lean();
-  const numbers = new Map(orders.map((o) => [o._id, o.orderNumber]));
-  return { data: docs.map((d) => toRow(d, numbers.get(d.orderId))), meta: buildMeta(page, limit, total) };
+  return { data: await withOrderNumbers(docs), meta: buildMeta(page, limit, total) };
 };
 
 export const summary = async ({ date } = {}) => {
@@ -164,7 +173,7 @@ export const confirm = async (orderId, body, req) => {
     resourceId: doc._id,
     after: { amount: body.amount },
   });
-  return toRow(doc.toObject());
+  return toRow(doc.toObject(), await orderNumberOf(orderId));
 };
 
 export const retry = async (orderId, req) => {
@@ -178,7 +187,7 @@ export const retry = async (orderId, req) => {
   doc.failureReason = null;
   await doc.save();
   await writeAudit({ req, action: "cod.retry", resource: "cod", resourceId: doc._id });
-  return toRow(doc.toObject());
+  return toRow(doc.toObject(), await orderNumberOf(orderId));
 };
 
 export const reconcile = async (body, req) => {
@@ -186,10 +195,8 @@ export const reconcile = async (body, req) => {
     const prior = await CodReconciliation.findOne({ idempotencyKey: body.idempotencyKey });
     if (prior) return { matched: prior.matched, variance: prior.variance, id: prior._id };
   }
-  const day = new Date(body.date);
-  day.setHours(0, 0, 0, 0);
-  const next = new Date(day);
-  next.setDate(next.getDate() + 1);
+  const day = startOfShopDay(0, new Date(body.date));
+  const next = new Date(day.getTime() + DAY_MS);
   const agg = await CodCollection.aggregate([
     {
       $match: {

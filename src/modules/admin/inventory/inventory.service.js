@@ -1,9 +1,11 @@
+import mongoose from "mongoose";
 import Product from "../../product/product.model.js";
 import Category from "../../category/category.model.js";
 import ApiError from "../../../utils/ApiError.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import InventoryMovement from "../models/inventoryMovement.model.js";
 import { writeAudit } from "../models/auditLog.model.js";
+import { parseCsv } from "../../../utils/csv.js";
 import { toAdminProduct as serviceToAdminProduct } from "../products/products.service.js";
 import { CHOICE_TYPES, hasChoices, isChoice, optionGroupsOf, optionsOf } from "../../product/variants.js";
 
@@ -75,13 +77,8 @@ const hydrateRows = async (docs) => {
   return docs.map((d) => toRow(d, nameById.get(d.categoryId)));
 };
 
-export const list = async (q) => {
-  const { page, limit, skip } = parsePagination(q);
-  const sort = parseSort(
-    q.sort,
-    { stock: "stock", name: "name", sales: "salesCount" },
-    { stock: 1 },
-  );
+/** Shared by the list and the CSV export, so the export matches what's on screen. */
+const buildFilter = (q = {}) => {
   // The page sends `status`; tolerate the older `tab` param too.
   const statusFilter = q.status ?? q.tab;
   const filter = { isTest: { $ne: true } }; // test products live in the Test Mode panel
@@ -94,13 +91,27 @@ export const list = async (q) => {
   } else if (statusFilter === "In Stock") {
     filter.isActive = true;
     filter.$expr = { $gt: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] };
+  } else if (statusFilter === "Draft") {
+    filter.isActive = false;
   } else if (statusFilter === "Best Sellers") {
     filter.isActive = true;
   }
-  if (q.search) {
+  if (typeof q.search === "string" && q.search.trim()) {
     const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     filter.$or = [{ name: r }, { brand: r }, { sku: r }, { "variants.sku": r }];
   }
+  return filter;
+};
+
+export const list = async (q) => {
+  const { page, limit, skip } = parsePagination(q);
+  const sort = parseSort(
+    q.sort,
+    { stock: "stock", name: "name", sales: "salesCount" },
+    { stock: 1 },
+  );
+  const statusFilter = q.status ?? q.tab;
+  const filter = buildFilter(q);
   const finalSort = statusFilter === "Best Sellers" ? { salesCount: -1 } : sort;
   const [docs, total] = await Promise.all([
     Product.find(filter).sort(finalSort).skip(skip).limit(limit).lean(),
@@ -112,7 +123,7 @@ export const list = async (q) => {
 export const summary = async () => {
   const [totals, low, out] = await Promise.all([
     Product.aggregate([
-      { $match: { isActive: true } },
+      { $match: { isActive: true, isTest: { $ne: true } } },
       {
         $group: {
           _id: null,
@@ -123,10 +134,11 @@ export const summary = async () => {
     ]),
     Product.countDocuments({
       isActive: true,
+      isTest: { $ne: true },
       $expr: { $lte: ["$stock", { $ifNull: ["$lowStockThreshold", 5] }] },
       stock: { $gt: 0 },
     }),
-    Product.countDocuments({ stock: { $lte: 0 } }),
+    Product.countDocuments({ stock: { $lte: 0 }, isTest: { $ne: true } }),
   ]);
 
   return {
@@ -226,28 +238,40 @@ export const restockRequest = async (productId, { requestedQty, note }, req) => 
 };
 
 export const importCsv = async (csvText) => {
-  const lines = csvText.split(/\r?\n/).filter(Boolean);
-  if (lines.length < 2) return { imported: 0, failed: 0, errors: [] };
-  const headers = lines[0].split(",").map((s) => s.trim());
-  const idx = (h) => headers.indexOf(h);
+  const { headers, rows } = parseCsv(csvText);
+  if (!rows.length) return { imported: 0, failed: 0, errors: [] };
+  const lower = headers.map((h) => h.toLowerCase());
+  const skuIdx = lower.indexOf("sku");
+  const stockIdx = lower.indexOf("stock");
+  if (skuIdx < 0 || stockIdx < 0) {
+    return {
+      imported: 0,
+      failed: rows.length,
+      errors: [{ row: 1, message: "The first row must name the columns, including sku and stock" }],
+    };
+  }
   let imported = 0;
   const errors = [];
-  for (let i = 1; i < lines.length; i += 1) {
-    const cols = lines[i].split(",");
-    const sku = cols[idx("sku")];
-    const stock = Number(cols[idx("stock")]);
-    if (!sku || !Number.isFinite(stock)) {
-      errors.push({ row: i + 1, message: "missing sku/stock" });
+  for (const { line, cols } of rows) {
+    const sku = (cols[skuIdx] ?? "").trim();
+    const raw = (cols[stockIdx] ?? "").trim().replace(/,/g, "");
+    const stock = Number(raw);
+    if (!sku) {
+      errors.push({ row: line, field: "sku", message: "SKU is required" });
+      continue;
+    }
+    if (raw === "" || !Number.isInteger(stock) || stock < 0) {
+      errors.push({ row: line, field: "stock", message: "Stock must be a whole number, 0 or more" });
       continue;
     }
     // The SKU of a product, or of one of its sizes / colours.
     // eslint-disable-next-line no-await-in-loop
     const p = await Product.findOne({
-      $or: [{ sku }, { variants: { $elemMatch: { sku, type: { $in: CHOICE_TYPES } } } }],
+      $or: [{ sku }, { variants: mongoose.trusted({ $elemMatch: { sku, type: { $in: CHOICE_TYPES } } }) }],
     });
     const choice = p?.variants.find((v) => isChoice(v) && v.sku === sku);
     if (!p) {
-      errors.push({ row: i + 1, field: "sku", message: "Unknown SKU" });
+      errors.push({ row: line, field: "sku", message: `Unknown SKU "${sku}"` });
     } else if (choice) {
       choice.stock = stock;
       p.lastRestockedAt = new Date();
@@ -255,7 +279,7 @@ export const importCsv = async (csvText) => {
       await p.save();
       imported += 1;
     } else if (hasChoices(p)) {
-      errors.push({ row: i + 1, field: "sku", message: "Comes in sizes or colours: use the SKU of each one" });
+      errors.push({ row: line, field: "sku", message: "Comes in sizes or colours: use the SKU of each one" });
     } else {
       // eslint-disable-next-line no-await-in-loop
       await Product.updateOne({ _id: p._id }, { $set: { stock, lastRestockedAt: new Date() } });
@@ -265,8 +289,8 @@ export const importCsv = async (csvText) => {
   return { imported, failed: errors.length, errors };
 };
 
-export const exportCsv = async () => {
-  const docs = await Product.find().limit(10000).lean();
+export const exportCsv = async (q = {}) => {
+  const docs = await Product.find(buildFilter(q)).sort({ name: 1 }).limit(10000).lean();
   const headers = ["id", "sku", "name", "brand", "stock", "lowStockThreshold", "mrp", "salePrice"];
   const lines = [headers.join(",")];
   for (const p of docs) {

@@ -154,8 +154,11 @@ const toAdmin = async (r) => {
       method: x.method,
       status: x.status,
       reference: x.reference ?? null,
+      providerRefundId: x.providerRefundId ?? null,
+      bankReference: x.bankReference ?? null,
       failureReason: x.failureReason ?? null,
       createdAt: x.createdAt,
+      processedAt: x.processedAt ?? null,
     })),
     pickup: p
       ? {

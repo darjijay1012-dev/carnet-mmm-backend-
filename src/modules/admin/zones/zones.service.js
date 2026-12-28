@@ -21,7 +21,22 @@ export const list = async () => {
   return docs.map(toZone);
 };
 
+const dedupe = (pincodes) => [...new Set(pincodes ?? [])];
+
+/** One zone per letter, so the app and the zone list never disagree. */
+const assertLetterFree = async (letter, exceptId = null) => {
+  if (!letter) return;
+  const clash = await Zone.findOne({ letter: letter.toUpperCase(), ...(exceptId ? { _id: { $ne: exceptId } } : {}) }).lean();
+  if (clash) {
+    throw ApiError.conflict("DUPLICATE", `Zone ${letter.toUpperCase()} already exists ("${clash.name}")`, {
+      field: "letter",
+    });
+  }
+};
+
 export const create = async (body, req) => {
+  await assertLetterFree(body.letter);
+  if (body.pincodes) body.pincodes = dedupe(body.pincodes);
   const doc = await Zone.create(body);
   await writeAudit({ req, action: "zone.create", resource: "zone", resourceId: doc._id, after: body });
   return toZone(doc.toObject());
@@ -30,6 +45,9 @@ export const create = async (body, req) => {
 export const update = async (id, body, req) => {
   const doc = await Zone.findById(id);
   if (!doc) throw ApiError.notFound("NOT_FOUND", "Zone not found");
+  // Only when the letter changes, so zones saved before this check still save.
+  if (body.letter && body.letter.toUpperCase() !== doc.letter) await assertLetterFree(body.letter, id);
+  if (body.pincodes) body.pincodes = dedupe(body.pincodes);
   Object.assign(doc, body);
   await doc.save();
   await writeAudit({ req, action: "zone.update", resource: "zone", resourceId: id, after: body });

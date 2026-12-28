@@ -2,10 +2,11 @@ import mongoose from "mongoose";
 import Product from "../../product/product.model.js";
 import Category from "../../category/category.model.js";
 import ApiError from "../../../utils/ApiError.js";
+import { slugify, uniqueSlug } from "../../../utils/slug.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import { PRODUCT_STATUS } from "../admin.mappers.js";
 import { writeAudit } from "../models/auditLog.model.js";
-import { COLOR, OPTION, choiceName, hasChoices, optionGroupsOf, optionsOf, textFieldsOf } from "../../product/variants.js";
+import { COLOR, OPTION, choiceName, hasChoices, isChoice, optionGroupsOf, optionsOf, textFieldsOf } from "../../product/variants.js";
 
 const lowStockThresholdOf = (p) => p.lowStockThreshold ?? 5;
 
@@ -16,6 +17,9 @@ const toAdminProduct = (p, categoryName, subcategoryName) => ({
   sku: p.sku ?? null,
   category: categoryName ?? p.categoryId,
   subcategory: subcategoryName ?? p.subcategoryId,
+  // Ids alongside the display names, so the edit form can select by id.
+  categoryId: p.categoryId ?? null,
+  subcategoryId: p.subcategoryId ?? null,
   description: p.description ?? "",
   mrp: p.mrp,
   salePrice: p.salePrice,
@@ -66,14 +70,8 @@ const hydrate = async (docs) => {
   });
 };
 
-export const list = async (q) => {
-  const { page, limit, skip } = parsePagination(q);
-  const sort = parseSort(
-    q.sort,
-    { name: "name", price: "salePrice", stock: "stock", created: "createdAt", sales: "salesCount" },
-    { createdAt: -1 },
-  );
-
+/** The list's filters as a query; the CSV export uses the same one. */
+export const buildListFilter = async (q = {}) => {
   // Test Mode products are managed from the Test Mode panel only: listing them
   // here would let someone set a ₹10 test item Active for every customer.
   const filter = { isTest: { $ne: true } };
@@ -100,6 +98,17 @@ export const list = async (q) => {
     const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     filter.$or = [{ name: r }, { brand: r }, { sku: r }, { slug: r }, { "variants.sku": r }];
   }
+  return filter;
+};
+
+export const list = async (q) => {
+  const { page, limit, skip } = parsePagination(q);
+  const sort = parseSort(
+    q.sort,
+    { name: "name", price: "salePrice", stock: "stock", created: "createdAt", sales: "salesCount" },
+    { createdAt: -1 },
+  );
+  const filter = await buildListFilter(q);
 
   const [docs, total] = await Promise.all([
     Product.find(filter).sort(sort).skip(skip).limit(limit).lean(),
@@ -115,6 +124,8 @@ export const getById = async (id) => {
   const [admin] = await hydrate([p]);
   return admin;
 };
+
+// ── choices (sizes, colours…) ────────────────────────────────────────────────
 
 const badChoices = (message, field = "variants") => ApiError.badRequest("VALIDATION_ERROR", message, { field });
 
@@ -201,29 +212,92 @@ const fromChoices = (groups, variants, ownPhotos = []) => {
   };
 };
 
-const buildProductFromBody = async (body) => {
-  const cat = await Category.findOne({
-    $or: [{ _id: body.category }, { name: body.category }, { slug: body.category }],
-  }).lean();
-  if (!cat) throw ApiError.badRequest("VALIDATION_ERROR", "Unknown category", { field: "category" });
-  let subId = null;
-  if (body.subcategory) {
-    const sub = (cat.subcategories ?? []).find(
-      (s) => s._id === body.subcategory || s.name === body.subcategory || s.slug === body.subcategory,
-    );
-    subId = sub?._id ?? null;
+/** No size or colour may cost more than its own MRP (or the product's). */
+const assertChoicesWithinMrp = (variants, productMrp) => {
+  const over = variants.find((v) => isChoice(v) && v.salePrice > (v.mrp ?? productMrp));
+  if (over) throw badChoices(`${over.name}: the sale price can't be more than the MRP`, "salePrice");
+};
+
+// ── category / slug resolution ──────────────────────────────────────────────
+
+const matchesRef = (ref) => (x) => x._id === ref || x.slug === ref || x.name?.toLowerCase() === ref.toLowerCase();
+
+/**
+ * The category a product body names, by id, name or slug. A subcategory name
+ * also resolves (to its parent): the CSV template's "category" column is often
+ * filled with "Notebooks" rather than the parent "School Stationery".
+ */
+export const resolveCategory = async (ref, preloaded = null) => {
+  const wanted = String(ref).trim();
+  // A bulk import passes the categories it loaded once, instead of a query per row.
+  const cats = preloaded ?? (await Category.find().lean());
+  const parent = cats.find(matchesRef(wanted));
+  if (parent) return { cat: parent, impliedSub: null };
+  for (const cat of cats) {
+    const sub = (cat.subcategories ?? []).find(matchesRef(wanted));
+    if (sub) return { cat, impliedSub: sub };
   }
+  throw ApiError.badRequest(
+    "VALIDATION_ERROR",
+    `Category "${wanted}" doesn't exist. Pick one from the list, or create it under Categories first.`,
+    { field: "category" },
+  );
+};
+
+export const resolveSubcategory = (cat, ref) => {
+  const sub = (cat.subcategories ?? []).find(matchesRef(String(ref).trim()));
+  if (!sub) {
+    throw ApiError.badRequest("VALIDATION_ERROR", `"${ref}" is not a subcategory of "${cat.name}"`, {
+      field: "subcategory",
+    });
+  }
+  return sub;
+};
+
+const slugTaken = (excludeId) => async (candidate) =>
+  Boolean(await Product.exists({ slug: candidate, ...(excludeId ? { _id: mongoose.trusted({ $ne: excludeId }) } : {}) }));
+
+/** The operator's slug (must be free), or one derived from the product name. */
+const productSlugFor = async ({ name, slug }, excludeId = null) => {
+  if (slug === undefined || slug === null) return uniqueSlug(name, slugTaken(excludeId), { fallback: "product" });
+  const wanted = slugify(slug);
+  if (!wanted) throw ApiError.badRequest("VALIDATION_ERROR", "Slug must contain letters or numbers", { field: "slug" });
+  if (await slugTaken(excludeId)(wanted)) {
+    throw ApiError.conflict("CONFLICT", `The URL slug "${wanted}" is already used by another product`, { field: "slug" });
+  }
+  return wanted;
+};
+
+const assertPriceWithinMrp = (mrp, salePrice) => {
+  if (typeof mrp === "number" && typeof salePrice === "number" && salePrice > mrp) {
+    throw ApiError.badRequest("VALIDATION_ERROR", "Sale price can't be more than the MRP", { field: "salePrice" });
+  }
+};
+
+const duplicateKey = (e) => {
+  if (e?.code !== 11000) return e;
+  const field = Object.keys(e.keyValue ?? e.keyPattern ?? {})[0] ?? "slug";
+  return ApiError.conflict("CONFLICT", `Another product already uses this ${field === "sku" ? "SKU" : "URL slug"}`, {
+    field,
+  });
+};
+
+const buildProductFromBody = async (body, { categories = null } = {}) => {
+  const { cat, impliedSub } = await resolveCategory(body.category, categories);
+  const sub = body.subcategory ? resolveSubcategory(cat, body.subcategory) : impliedSub;
+  assertPriceWithinMrp(body.mrp, body.salePrice);
   const optionGroups = body.optionGroups ?? [];
   assertChoicesAddUp(optionGroups, body.variants ?? []);
   const variants = buildVariants(body.variants ?? [], body.salePrice, optionGroups);
+  assertChoicesWithinMrp(variants, body.mrp);
   const images = body.images ?? (body.imageUrl ? [body.imageUrl] : []);
   return {
     name: body.name,
     brand: body.brand,
-    sku: body.sku,
-    slug: body.slug,
+    sku: body.sku ?? null,
+    slug: await productSlugFor(body),
     categoryId: cat._id,
-    subcategoryId: subId,
+    subcategoryId: sub?._id ?? null,
     description: body.description ?? "",
     mrp: body.mrp,
     salePrice: body.salePrice,
@@ -248,29 +322,34 @@ const buildProductFromBody = async (body) => {
   };
 };
 
-export const create = async (body, req) => {
-  const data = await buildProductFromBody(body);
+/** `opts.categories`: categories already loaded (bulk import), to skip a query. */
+export const create = async (body, req, opts = {}) => {
+  const data = await buildProductFromBody(body, opts);
   try {
     const doc = await Product.create(data);
     await writeAudit({ req, action: "product.create", resource: "product", resourceId: doc._id, after: data });
     return getById(doc._id);
   } catch (e) {
-    if (e?.code === 11000) throw ApiError.conflict("CONFLICT", "SKU or slug already exists");
-    throw e;
+    throw duplicateKey(e);
   }
 };
 
-export const update = async (id, body, req) => {
+export const update = async (id, body, req, { categories = null } = {}) => {
   const existing = await Product.findById(id);
   if (!existing) throw ApiError.notFound("NOT_FOUND", "Product not found");
   if (existing.isTest && body.status === "Active") {
     throw ApiError.badRequest("TEST_PRODUCT", "Test Mode products can't be made visible to customers.");
   }
+  // Only when a price is being changed: a product saved with a wrong price long
+  // ago must still be possible to hide, feature or restock.
+  if (body.mrp !== undefined || body.salePrice !== undefined) {
+    assertPriceWithinMrp(body.mrp ?? existing.mrp, body.salePrice ?? existing.salePrice);
+  }
   const patch = {};
   if (body.name !== undefined) patch.name = body.name;
   if (body.brand !== undefined) patch.brand = body.brand;
   if (body.sku !== undefined) patch.sku = body.sku;
-  if (body.slug !== undefined) patch.slug = body.slug;
+  if (body.slug !== undefined) patch.slug = await productSlugFor({ name: body.name ?? existing.name, slug: body.slug }, id);
   if (body.description !== undefined) patch.description = body.description;
   if (body.mrp !== undefined) patch.mrp = body.mrp;
   if (body.salePrice !== undefined) patch.salePrice = body.salePrice;
@@ -287,20 +366,37 @@ export const update = async (id, body, req) => {
     patch.isNew = body.newArrival;
   }
   if (body.tags !== undefined) patch.tags = body.tags;
-  if (body.imageUrl !== undefined) patch.thumbnail = body.imageUrl;
-  if (body.images !== undefined) patch.images = body.images;
+  if (body.images !== undefined) {
+    patch.images = body.images;
+    // The thumbnail follows the first image unless one is named explicitly —
+    // removing every image used to leave the old thumbnail on the app.
+    patch.thumbnail = body.imageUrl ?? body.images[0] ?? null;
+  } else if (body.imageUrl !== undefined) {
+    patch.thumbnail = body.imageUrl;
+  }
+
+  let cat = null;
   if (body.category !== undefined) {
-    const cat = await Category.findOne({
-      $or: [{ _id: body.category }, { name: body.category }, { slug: body.category }],
-    }).lean();
-    if (cat) patch.categoryId = cat._id;
+    const resolved = await resolveCategory(body.category, categories);
+    cat = resolved.cat;
+    patch.categoryId = cat._id;
+    if (body.subcategory === undefined) {
+      // Moving to another category: keep the subcategory only if it belongs there.
+      const keeps = (cat.subcategories ?? []).some((s) => s._id === existing.subcategoryId);
+      patch.subcategoryId = resolved.impliedSub?._id ?? (keeps ? existing.subcategoryId : null);
+    }
   }
   if (body.subcategory !== undefined) {
-    const cat = await Category.findById(patch.categoryId ?? existing.categoryId).lean();
-    const sub = (cat?.subcategories ?? []).find(
-      (s) => s._id === body.subcategory || s.name === body.subcategory || s.slug === body.subcategory,
-    );
-    patch.subcategoryId = sub?._id ?? null;
+    if (body.subcategory === null) patch.subcategoryId = null;
+    else {
+      cat ??= categories?.find((c) => c._id === existing.categoryId) ?? (await Category.findById(existing.categoryId).lean());
+      if (!cat) {
+        throw ApiError.badRequest("VALIDATION_ERROR", "Pick a category before choosing a subcategory", {
+          field: "category",
+        });
+      }
+      patch.subcategoryId = resolveSubcategory(cat, body.subcategory)._id;
+    }
   }
   if (body.kind !== undefined) patch.kind = body.kind;
   if (body.textFields !== undefined) patch.textFields = body.textFields;
@@ -313,6 +409,7 @@ export const update = async (id, body, req) => {
     if (body.variants !== undefined) {
       assertChoicesAddUp(groups, body.variants);
       patch.variants = buildVariants(body.variants, patch.salePrice ?? existing.salePrice, groups, before.variants ?? []);
+      assertChoicesWithinMrp(patch.variants, patch.mrp ?? existing.mrp);
       if (hasChoices(patch) && body.images !== undefined) patch.thumbnail = body.images[0] ?? null;
       Object.assign(patch, fromChoices(groups, patch.variants, body.images ?? before.images));
     } else if (hasChoices(before)) {
@@ -321,13 +418,20 @@ export const update = async (id, body, req) => {
   } else if (patch.salePrice !== undefined && existing.variants.length) {
     // Only the product's price changed: each variant keeps its difference.
     const shift = patch.salePrice - existing.salePrice;
-    patch.variants = existing
-      .toObject()
-      .variants.map((v) => ({ ...v, salePrice: Math.max(0, (v.salePrice ?? existing.salePrice) + shift) }));
+    if (shift) {
+      patch.variants = existing
+        .toObject()
+        .variants.map((v) => ({ ...v, salePrice: Math.max(0, (v.salePrice ?? existing.salePrice) + shift) }));
+      assertChoicesWithinMrp(patch.variants, patch.mrp ?? existing.mrp);
+    }
   }
 
   Object.assign(existing, patch);
-  await existing.save();
+  try {
+    await existing.save();
+  } catch (e) {
+    throw duplicateKey(e);
+  }
   await writeAudit({ req, action: "product.update", resource: "product", resourceId: id, after: patch });
   return getById(id);
 };
@@ -428,38 +532,6 @@ export const lowStock = async () => {
     .limit(200)
     .lean();
   return hydrate(docs);
-};
-
-export const importProducts = async (csvText, req) => {
-  // Minimal CSV import: name,brand,sku,slug,category,mrp,salePrice,stock,lowStockThreshold
-  const lines = csvText.split(/\r?\n/).filter(Boolean);
-  if (lines.length < 2) return { imported: 0, failed: 0, errors: [] };
-  const headers = lines[0].split(",").map((s) => s.trim());
-  const idx = (h) => headers.indexOf(h);
-  let imported = 0;
-  const errors = [];
-  for (let i = 1; i < lines.length; i += 1) {
-    const cols = lines[i].split(",");
-    try {
-      const body = {
-        name: cols[idx("name")],
-        brand: cols[idx("brand")],
-        sku: cols[idx("sku")],
-        slug: cols[idx("slug")] || cols[idx("name")]?.toLowerCase().replace(/\s+/g, "-"),
-        category: cols[idx("category")],
-        mrp: Number(cols[idx("mrp")]),
-        salePrice: Number(cols[idx("salePrice")]),
-        stock: Number(cols[idx("stock")] ?? 0),
-        lowStockThreshold: Number(cols[idx("lowStockThreshold")] ?? 5),
-      };
-      // eslint-disable-next-line no-await-in-loop
-      await create(body, req);
-      imported += 1;
-    } catch (e) {
-      errors.push({ row: i + 1, field: e.field, message: e.message });
-    }
-  }
-  return { imported, failed: errors.length, errors };
 };
 
 export { toAdminProduct };

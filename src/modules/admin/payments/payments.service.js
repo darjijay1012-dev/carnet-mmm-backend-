@@ -1,6 +1,7 @@
 import Order, { Refund } from "../../order/order.model.js";
 import { PAYMENT_METHOD_FROM_DB } from "../admin.mappers.js";
 import ApiError from "../../../utils/ApiError.js";
+import { betweenDays } from "../../../utils/shopDay.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import { PAYMENT_METHOD_TO_DB, PAYMENT_STATUS_FROM_DB } from "../admin.mappers.js";
 import { writeAudit } from "../models/auditLog.model.js";
@@ -11,17 +12,37 @@ const methodFromOrder = (o) =>
 const toPayment = (o) => ({
   id: o.payment?._id ?? `pmt_${o._id}`,
   orderId: o.orderNumber ?? o._id,
+  orderNumber: o.orderNumber ?? o._id,
+  orderRef: o._id,
   customer: o.address?.name ?? "—",
   amount: o.total,
   method: methodFromOrder(o),
   gatewayId: o.payment?.razorpayPaymentId ?? null,
+  gatewayOrderId: o.payment?.razorpayOrderId ?? null,
   status: PAYMENT_STATUS_FROM_DB[o.payment?.status] ?? "Pending",
   date: o.payment?.paidAt ?? o.placedAt ?? o.createdAt,
 });
 
+// "UPI" → gatewayMethod "upi", "Pay Later" → "paylater".
+const GATEWAY_METHOD_FILTER = {
+  UPI: "upi",
+  Card: "card",
+  Netbanking: "netbanking",
+  Wallet: "wallet",
+  EMI: "emi",
+  "Pay Later": "paylater",
+};
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const buildFilter = (q) => {
   const f = {};
-  if (q.method && q.method !== "All") f["payment.method"] = PAYMENT_METHOD_TO_DB(q.method);
+  if (q.method && q.method !== "All") {
+    f["payment.method"] = PAYMENT_METHOD_TO_DB(q.method);
+    const gateway = GATEWAY_METHOD_FILTER[q.method];
+    // Stored as Razorpay reports it ("upi", "card", …); match regardless of case.
+    if (gateway) f["payment.gatewayMethod"] = new RegExp(`^${gateway}$`, "i");
+  }
   if (q.status && q.status !== "All") {
     const inverse = {
       Captured: ["paid", "authorized"],
@@ -31,10 +52,17 @@ const buildFilter = (q) => {
     };
     f["payment.status"] = { $in: inverse[q.status] };
   }
-  if (q.dateFrom || q.dateTo) {
-    f.placedAt = {};
-    if (q.dateFrom) f.placedAt.$gte = new Date(q.dateFrom);
-    if (q.dateTo) f.placedAt.$lte = new Date(q.dateTo);
+  const placed = betweenDays(q.dateFrom, q.dateTo);
+  if (placed) f.placedAt = placed;
+  if (typeof q.search === "string" && q.search.trim()) {
+    const r = new RegExp(escapeRegex(q.search.trim()), "i");
+    f.$or = [
+      { orderNumber: r },
+      { "address.name": r },
+      { "address.phone": r },
+      { "payment.razorpayPaymentId": r },
+      { "payment.razorpayOrderId": r },
+    ];
   }
   return f;
 };
@@ -208,13 +236,22 @@ export const refund = async (id, body, req) => {
 
 export const exportCsv = async (q) => {
   const filter = buildFilter(q);
-  const docs = await Order.find(filter).limit(10000).lean();
-  const headers = ["paymentId", "orderId", "customer", "amount", "method", "status", "date"];
+  const docs = await Order.find(filter).sort({ placedAt: -1 }).limit(10000).lean();
+  const headers = ["paymentId", "orderId", "customer", "amount", "method", "status", "gatewayId", "date"];
   const lines = [headers.join(",")];
   for (const o of docs) {
     const p = toPayment(o);
     lines.push(
-      [p.id, p.orderId, JSON.stringify(p.customer), p.amount, p.method, p.status, new Date(p.date).toISOString()].join(","),
+      [
+        p.id,
+        p.orderId,
+        JSON.stringify(p.customer),
+        p.amount,
+        p.method,
+        p.status,
+        p.gatewayId ?? "",
+        p.date ? new Date(p.date).toISOString() : "",
+      ].join(","),
     );
   }
   return { content: lines.join("\n"), filename: `payments-${Date.now()}.csv` };
