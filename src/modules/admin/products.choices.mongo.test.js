@@ -45,6 +45,8 @@ const { createProductSchema, updateProductSchema } = await import("./products/pr
 const { importProducts, exportProducts } = await import("./products/products.import.js");
 const inventory = await import("./inventory/inventory.service.js");
 const analytics = await import("./analytics/analytics.service.js");
+const cod = await import("./cod/cod.service.js");
+const { startOfShopDay } = await import("../../utils/shopDay.js");
 
 const add = (body) => products.create(createProductSchema.parse({ category: "Books", brand: "Vision", ...body }));
 const change = (id, body) => products.update(id, updateProductSchema.parse(body));
@@ -193,7 +195,7 @@ describe("the product sheet and products in sizes and colours", { skip: !reachab
 
   test("reports: an order at 00:10 counts for that day and month in the shop", async () => {
     const order = (id, placedAt, total, method) => ({
-      _id: id, orderNumber: id, userId: "u1", status: "placed", placedAt: new Date(placedAt), total, items: [], payment: { method, status: "paid" },
+      _id: id, orderNumber: id, userId: "u1", status: "placed", placedAt: new Date(placedAt), total, items: [], address: { name: "Asha", line1: "1 Bazaar", city: "Godhra" }, payment: { method, status: "paid" },
     });
     await Order.collection.insertMany([
       order("O1", "2026-02-28T18:40:00Z", 100, "cod"), // 1 March, 00:10 in India
@@ -209,5 +211,18 @@ describe("the product sheet and products in sizes and colours", { skip: !reachab
     assert.deepEqual(await analytics.prepaidVsCod(q), [{ month: "Mar", prepaid: 40, cod: 100 }]);
     assert.equal((await analytics.prepaidVsCod({ ...q, from: "2025-12-31" })).length, 4);
     assert.equal((await analytics.prepaidVsCod({})).length, 6);
+  });
+
+  test("cash: what came in today is part of this month, and the list shows the same day", async () => {
+    const at = new Date(startOfShopDay().getTime() + 600_000); // 00:10 today
+    await Order.collection.insertOne({
+      _id: "C1", orderNumber: "CN-1", userId: "u1", status: "delivered", placedAt: at, total: 90, items: [], address: { name: "Asha", line1: "1 Bazaar", city: "Godhra" }, payment: { method: "cod", status: "paid" },
+    });
+    const day = new Date(at.getTime() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+    const s = await cod.summary({ date: day });
+    assert.deepEqual([s.codOrdersToday, s.cashCollectedToday, s.thisMonth], [1, 90, 90]);
+    const { data } = await cod.list({ date: day });
+    assert.deepEqual(data.map((r) => [r.orderNumber, r.collectionStatus]), [["CN-1", "Collected"]]);
+    assert.equal((await cod.list({ search: "cn-1" })).data.length, 1);
   });
 });

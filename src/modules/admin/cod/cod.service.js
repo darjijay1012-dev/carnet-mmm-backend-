@@ -127,7 +127,13 @@ export const summary = async ({ date } = {}) => {
       { $group: { _id: null, v: { $sum: "$amount" } } },
     ]),
     CodCollection.aggregate([
-      { $match: { collectionStatus: "Collected", confirmedAt: { $gte: monthStart } } },
+      {
+        $match: {
+          collectionStatus: "Collected",
+          // Marked paid some other way: no moment of confirming, so its own day counts.
+          $or: [{ confirmedAt: { $gte: monthStart } }, { confirmedAt: null, date: { $gte: monthStart } }],
+        },
+      },
       { $group: { _id: null, v: { $sum: "$collected" } } },
     ]),
   ]);
