@@ -1,8 +1,10 @@
 import mongoose from "mongoose";
 import ApiError from "../../utils/ApiError.js";
 import Order, { Refund } from "../order/order.model.js";
+import Checkout from "../order/checkout.model.js";
+import { checkoutAsOrder, completeCheckout, findUnpaidOrder, releaseCheckout } from "../order/checkout.service.js";
 import Cart from "../cart/cart.model.js";
-import Product from "../product/product.model.js";
+import { moveOrderStock } from "../product/stock.js";
 import {
   verifySignature,
   gatewayFor,
@@ -30,37 +32,40 @@ const advanceTimeline = (order, code, label) => {
 };
 
 /**
- * Move an order's quantities back onto the shelf (`sign` +1) or off it again
- * (`sign` -1). salesCount moves the opposite way.
+ * Put an unpaid order's items back on the shelf. Only for orders placed before
+ * unpaid checkouts were kept apart from orders (see markExistingOrderPaid).
  */
-const adjustStock = async (order, sign) => {
-  for (const item of order.items ?? []) {
-    const qty = sign * item.qty;
-    if (item.variantId) {
-      await Product.updateOne(
-        { _id: item.productId, "variants._id": item.variantId },
-        { $inc: { "variants.$.stock": qty, salesCount: -qty } },
-      );
-    } else {
-      await Product.updateOne({ _id: item.productId }, { $inc: { stock: qty, salesCount: -qty } });
-    }
-  }
-};
-
-/** Put an unpaid order's items back on the shelf. */
-export const restockOrder = (order) => adjustStock(order, +1);
+export const restockOrder = (order) => moveOrderStock(order.items, +1, { withSales: true });
 
 /**
- * Record a captured online payment. The single place an order flips to paid,
- * shared by the app's verify call and the Razorpay `payment.captured` webhook.
+ * Record a captured online payment. The single place an online order comes into
+ * being, shared by the app's verify call, the Razorpay `payment.captured`
+ * webhook and the reconciliation jobs.
  *
- * Both usually fire for the same payment, seconds apart, in either order. The
- * conditional update below lets exactly one of them win; only the winner sends
- * the confirmation email, the push and the shipment booking, so the customer
- * never gets two "order confirmed" messages. Returns the order and whether
- * this call was the one that marked it paid.
+ * Several of them usually report the same payment, seconds apart, in any
+ * order. Exactly one creates the order; only that one sends the confirmation
+ * email, the push and the shipment booking, so the customer never gets two
+ * "order confirmed" messages. Returns the order and whether this call was the
+ * one that recorded the payment.
  */
 export const markOrderPaid = async ({ razorpayOrderId, razorpayPaymentId, razorpaySignature = null, paidAt }) => {
+  const payment = { razorpayOrderId, razorpayPaymentId, razorpaySignature, paidAt };
+  const checkout = await Checkout.findOne({ razorpayOrderId }).lean();
+  if (!checkout) return markExistingOrderPaid(payment);
+
+  const { order, created } = await completeCheckout(checkout, payment);
+  if (!created) return { order, marked: false };
+  await confirmCapture(order);
+  announcePaidOrder(order);
+  return { order, marked: true };
+};
+
+/**
+ * The same for an order that already exists unpaid. Until December 2026 the
+ * order itself was created before the payment; any still waiting when the new
+ * version went live are settled here.
+ */
+const markExistingOrderPaid = async ({ razorpayOrderId, razorpayPaymentId, razorpaySignature, paidAt }) => {
   const order = await Order.findOneAndUpdate(
     {
       "payment.razorpayOrderId": razorpayOrderId,
@@ -81,20 +86,7 @@ export const markOrderPaid = async ({ razorpayOrderId, razorpayPaymentId, razorp
     return { order: await Order.findOne({ "payment.razorpayOrderId": razorpayOrderId }), marked: false };
   }
 
-  // Capture the payment if the account left it at `authorized` (refunds need a
-  // captured payment), and record what the customer actually paid with, so the
-  // admin can show "Card" or "UPI" instead of guessing. Best effort and after
-  // the fact: the order is already paid and must not be held up by either.
-  if (razorpayPaymentId) {
-    const gatewayMethod = (await ensureCaptured(razorpayPaymentId, gatewayFor(order)))?.method;
-    if (gatewayMethod && !order.payment.gatewayMethod) {
-      order.payment.gatewayMethod = gatewayMethod;
-      await Order.updateOne(
-        { _id: order._id },
-        { $set: { "payment.gatewayMethod": gatewayMethod } },
-      );
-    }
-  }
+  await confirmCapture(order);
 
   // A payment captured after the 30-minute expiry job cancelled the order still
   // has to be honoured — the customer was charged. Revive it rather than
@@ -103,14 +95,33 @@ export const markOrderPaid = async ({ razorpayOrderId, razorpayPaymentId, razorp
     if (order.status === "cancelled") {
       logger.warn({ orderId: order._id }, "Payment captured for an order already expired; reviving it.");
       // The expiry put the stock back; take it out again for the revived order.
-      await adjustStock(order, -1);
+      await moveOrderStock(order.items, -1, { withSales: true });
       order.cancelReason = null;
     }
     order.status = "placed";
   }
   advanceTimeline(order, "placed", "Order Placed");
   await order.save();
+  announcePaidOrder(order);
+  return { order, marked: true };
+};
 
+/**
+ * Capture the payment if the account left it at `authorized` (refunds need a
+ * captured payment), and record what the customer actually paid with, so the
+ * admin can show "Card" or "UPI" instead of guessing. Best effort and after
+ * the fact: the order is already paid and must not be held up by either.
+ */
+const confirmCapture = async (order) => {
+  if (!order.payment.razorpayPaymentId) return;
+  const gatewayMethod = (await ensureCaptured(order.payment.razorpayPaymentId, gatewayFor(order)))?.method;
+  if (!gatewayMethod || order.payment.gatewayMethod) return;
+  order.payment.gatewayMethod = gatewayMethod;
+  await Order.updateOne({ _id: order._id }, { $set: { "payment.gatewayMethod": gatewayMethod } });
+};
+
+/** Email, push and shipment booking for an order that has just been paid. */
+const announcePaidOrder = (order) => {
   sendOrderConfirmationEmail(order).catch(() => {});
   autoShip(order, "placed").catch(() => {});
   enqueue({
@@ -125,15 +136,15 @@ export const markOrderPaid = async ({ razorpayOrderId, razorpayPaymentId, razorp
     iconKey: "check",
     tintKey: "success",
   }).catch(() => {});
-
-  return { order, marked: true };
 };
 
 /**
  * Ask Razorpay whether an unpaid-looking online order was in fact paid, and if
  * so mark it paid. The safety net for the app dying between "payment
  * succeeded" and its verify call while the webhook is missing or late —
- * without it that customer's order would be cancelled with their money taken.
+ * without it that customer would have paid and have no order.
+ *
+ * Takes an order, or an unpaid checkout seen as one (checkoutAsOrder).
  *
  * Returns "paid" (it was, and is now marked so), "unpaid" (Razorpay has no
  * payment for it), or "unknown" (Razorpay could not be asked; do not cancel).
@@ -162,8 +173,31 @@ export const reconcileWithGateway = async (order) => {
   return "paid";
 };
 
+/**
+ * Clear away the payment pages this customer opened earlier and left, before
+ * they check out again. Returns the order if one of them was paid after all
+ * (it is placed now), else null.
+ */
+export const settleOpenCheckouts = async (userId) => {
+  const open = await Checkout.find({ userId, status: "open" }).lean();
+  let paidOrder = null;
+  for (const checkout of open) {
+    // eslint-disable-next-line no-await-in-loop
+    if ((await reconcileWithGateway(checkoutAsOrder(checkout))) === "paid") {
+      // eslint-disable-next-line no-await-in-loop
+      paidOrder = await Order.findById(checkout._id).lean();
+    } else {
+      // Also when Razorpay can't be asked: a payment it reports later still
+      // becomes an order, exactly as after a cancellation.
+      // eslint-disable-next-line no-await-in-loop
+      await releaseCheckout(checkout._id, "Customer started a new checkout");
+    }
+  }
+  return paidOrder;
+};
+
 export const verifyPayment = async (userId, body) => {
-  const order = await Order.findOne({ _id: body.orderId, userId });
+  const order = (await Order.findOne({ _id: body.orderId, userId })) ?? (await findUnpaidOrder(userId, body.orderId));
   if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
   if (order.payment.razorpayOrderId !== body.razorpayOrderId) {
     throw ApiError.badRequest("INVALID_ORDER", "Razorpay order mismatch");
@@ -206,9 +240,9 @@ export const confirmCod = async (userId, { orderId, agreed }) => {
 
 
 /**
- * Put an abandoned order's lines back into the customer's cart, so backing out
- * of the Razorpay sheet returns them to the basket they had rather than an
- * empty cart (placing the order cleared it).
+ * Put an abandoned order's lines back into the customer's cart. Only for the
+ * orders cancelExistingOrder handles, whose cart was emptied when they were
+ * placed.
  */
 const restoreCart = async (order) => {
   const cart = await Cart.findOneAndUpdate(
@@ -229,10 +263,33 @@ const restoreCart = async (order) => {
 
 /**
  * The customer abandoned an online payment (closed the Razorpay sheet and left
- * checkout). Cancels the unpaid order, restocks it, returns the coupon, and
- * restores the cart. Only ever touches an order that is still unpaid.
+ * checkout). There is no order to cancel and the cart was never touched, so
+ * all this does is put the stock back on the shelf.
+ *
+ * The reply keeps the shape it had when an order did exist: app versions
+ * already on phones read `order.paymentStatus` and then reload the cart.
  */
 export const cancelPayment = async (userId, { orderId, reason }) => {
+  const checkout = await Checkout.findOne({ _id: orderId, userId }).lean();
+  if (!checkout) return cancelExistingOrder(userId, { orderId, reason });
+
+  // The sheet can report "cancelled" for a payment that actually went through
+  // (app killed mid-redirect, UPI app returning late), so ask Razorpay first.
+  // If it cannot be reached, give the checkout up anyway: a payment reported
+  // later still becomes an order.
+  if (checkout.status !== "completed") await reconcileWithGateway(checkoutAsOrder(checkout));
+  const released = await releaseCheckout(orderId, reason);
+  const paid = released ? null : await Order.findOne({ _id: orderId, userId }).lean();
+  if (paid) return { order: { id: paid._id, status: paid.status, paymentStatus: paid.payment?.status }, restored: false };
+  return { order: { id: orderId, status: "cancelled", paymentStatus: "cancelled" }, restored: true };
+};
+
+/**
+ * The same for an unpaid order from before checkouts were kept apart (see
+ * markExistingOrderPaid). Cancels it, restocks it, returns the coupon, and
+ * restores the cart. Only ever touches an order that is still unpaid.
+ */
+const cancelExistingOrder = async (userId, { orderId, reason }) => {
   // The sheet can report "cancelled" for a payment that actually went through
   // (app killed mid-redirect, UPI app returning late). Check before cancelling;
   // if Razorpay cannot be reached, cancel as before — a late payment.captured

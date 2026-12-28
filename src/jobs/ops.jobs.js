@@ -1,6 +1,8 @@
 import mongoose from "mongoose";
 import logger from "../config/logger.js";
 import Order, { Refund } from "../modules/order/order.model.js";
+import Checkout from "../modules/order/checkout.model.js";
+import { checkoutAsOrder, releaseCheckout } from "../modules/order/checkout.service.js";
 import Product from "../modules/product/product.model.js";
 import User from "../modules/user/user.model.js";
 import Settings from "../modules/admin/models/settings.model.js";
@@ -168,23 +170,35 @@ export const lowStockScan = {
 };
 
 /**
- * Cancel orders that were created for an online payment which never completed,
- * and put the stock back.
+ * Give up online payments that were started and never completed, and put the
+ * stock back.
  *
  * Without this, an abandoned Razorpay checkout holds its items out of the
- * sellable pool indefinitely — the stock was decremented when the order was
- * created, and nothing ever gave it back.
+ * sellable pool indefinitely — the stock is set aside when the payment page
+ * opens, and an app that is closed there never says so. No order exists for
+ * these; the second half handles unpaid orders from before that was so.
  */
 export const expireStalePayments = {
   key: "expire-stale-payments",
   title: "Expire stale payments",
-  description: "Cancels unpaid online orders after 30 minutes, restocks their items and returns their coupons.",
+  description: "Gives up online payments not completed within 30 minutes and puts their items back in stock.",
   schedule: "*/10 * * * *",
   category: "maintenance",
   defaultEnabled: true,
   async handler({ params = {} }) {
     const minutes = params.minutes ?? 30;
     const cutoff = new Date(Date.now() - minutes * MS_MIN);
+    let expired = 0;
+    let recovered = 0;
+
+    const open = await Checkout.find({ status: "open", createdAt: t({ $lt: cutoff }) }).limit(100).lean();
+    for (const checkout of open) {
+      // Same rules as below: a payment Razorpay did take is honoured, and when
+      // Razorpay cannot be asked the checkout waits for the next run.
+      const gateway = await reconcileWithGateway(checkoutAsOrder(checkout));
+      if (gateway === "paid") recovered += 1;
+      else if (gateway === "unpaid" && (await releaseCheckout(checkout._id))) expired += 1;
+    }
 
     const stale = await Order.find({
       status: "pending_payment",
@@ -192,10 +206,8 @@ export const expireStalePayments = {
     })
       .limit(100)
       .lean();
-    if (!stale.length) return { affected: 0 };
+    if (!open.length && !stale.length) return { affected: 0 };
 
-    let expired = 0;
-    let recovered = 0;
     for (const order of stale) {
       // Paid at Razorpay but never confirmed (app closed before verify, webhook
       // missing): honour the payment instead of cancelling. When Razorpay
@@ -233,7 +245,7 @@ export const expireStalePayments = {
       await releaseCouponUsage(claimed._id).catch(() => {});
       expired += 1;
     }
-    logger.info({ count: expired, recovered }, "Expired stale pending-payment orders.");
+    logger.info({ count: expired, recovered }, "Expired stale unpaid checkouts.");
     return { affected: expired, recovered };
   },
 };
@@ -321,16 +333,19 @@ export const dailySalesDigest = {
  *     Razorpay's answer — the app only ever shows what Razorpay reports.
  *  2. Processed refunds from the last 10 days that still lack a bank reference
  *     (RRN/ARN) are asked again, since Razorpay often adds it later.
- *  3. Online orders stuck in pending_payment for more than 15 minutes are
- *     reconciled: a payment Razorpay captured is honoured (order marked paid).
- *     This job NEVER cancels anything — an unpaid order is left for the
+ *  3. Online payments started more than 15 minutes ago and still unconfirmed
+ *     are reconciled: a payment Razorpay captured is honoured (order placed).
+ *     So are checkouts given up in the last 3 hours, because a bank can report
+ *     success after the customer has backed out, and with no webhook this is
+ *     the only thing that would notice they were charged.
+ *     This job NEVER cancels anything — an unpaid checkout is left for the
  *     30-minute expiry job, and when Razorpay can't be reached nothing changes.
  */
 export const paymentRefundRecheck = {
   key: "payment-refund-recheck",
   title: "Hourly payment & refund re-check",
   description:
-    "Re-checks every pending Razorpay refund and fills in bank references, and recovers online orders stuck in Pending Payment for 15+ minutes that Razorpay actually captured. Never cancels.",
+    "Re-checks every pending Razorpay refund and fills in bank references, and places the order for any online payment Razorpay captured but the app never confirmed. Never cancels.",
   schedule: "0 * * * *",
   category: "operations",
   defaultEnabled: true,
@@ -369,6 +384,17 @@ export const paymentRefundRecheck = {
       .sort({ placedAt: 1 })
       .limit(params.orderLimit ?? 100)
       .lean();
+    const unconfirmed = await Checkout.find({
+      $or: [
+        { status: "open", createdAt: t({ $lt: new Date(Date.now() - pendingMinutes * MS_MIN) }) },
+        { status: "released", releasedAt: t({ $gte: new Date(Date.now() - 3 * 60 * MS_MIN) }) },
+      ],
+    })
+      .sort({ createdAt: 1 })
+      .limit(params.orderLimit ?? 100)
+      .lean();
+    stuck.push(...unconfirmed.map(checkoutAsOrder));
+
     const outcome = { paid: 0, unpaid: 0, unknown: 0 };
     for (const order of stuck) {
       // reconcileWithGateway never cancels: it returns "paid" (and marks the

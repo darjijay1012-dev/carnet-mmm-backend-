@@ -1,16 +1,24 @@
 import mongoose from "mongoose";
 import { newProductId, newVariantId } from "../../utils/ids.js";
+import { colorStock, hasColors } from "./variants.js";
 
 const { Schema } = mongoose;
 
 const variantSchema = new Schema(
   {
     _id: { type: String, default: newVariantId },
+    // "color" = one of the product's colours (see variants.js). Null on
+    // variants saved before colours existed.
+    type: { type: String, default: null },
     name: { type: String, required: true },
     sku: { type: String, default: null },
     salePrice: { type: Number, required: true, min: 0 },
     mrp: { type: Number, default: null, min: 0 },
     stock: { type: Number, default: 0, min: 0 },
+    // Swatch shown in the app, "#RRGGBB".
+    colorHex: { type: String, default: null },
+    // This colour's own photos, first one is its thumbnail.
+    images: { type: [String], default: [] },
     attributes: { type: Schema.Types.Mixed, default: {} },
   },
   { _id: true, versionKey: false },
@@ -105,6 +113,12 @@ const productSchema = new Schema(
     },
   },
 );
+
+// A product in colours has exactly as much stock as its colours put together,
+// however it is saved (admin form, inventory page, duplicate, scripts).
+productSchema.pre("validate", function keepColorStockInStep() {
+  if (hasColors(this)) this.stock = colorStock(this);
+});
 
 productSchema.index({ name: "text", brand: "text", tags: "text" });
 productSchema.index({ categoryId: 1, subcategoryId: 1, isActive: 1, stock: -1 });

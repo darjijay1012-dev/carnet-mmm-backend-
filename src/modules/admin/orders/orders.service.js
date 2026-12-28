@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import Order, { Refund, Return } from "../../order/order.model.js";
-import Product from "../../product/product.model.js";
+import { moveOrderStock } from "../../product/stock.js";
 import User from "../../user/user.model.js";
 import ApiError from "../../../utils/ApiError.js";
 import logger from "../../../config/logger.js";
@@ -62,13 +62,7 @@ const assertStatusEditable = async (doc, target) => {
  */
 const cancelEffects = async (doc, reason) => {
   const refund = await refundCancelledOrder(doc, reason);
-  for (const item of doc.items ?? []) {
-    const update = item.variantId
-      ? Product.updateOne({ _id: item.productId, "variants._id": item.variantId }, { $inc: { "variants.$.stock": item.qty } })
-      : Product.updateOne({ _id: item.productId }, { $inc: { stock: item.qty } });
-    // eslint-disable-next-line no-await-in-loop
-    await update;
-  }
+  await moveOrderStock(doc.items, +1);
   // A cancelled order never completed, so its coupon goes back to the customer.
   await releaseCouponUsage(doc._id).catch(() => {});
   return refund;

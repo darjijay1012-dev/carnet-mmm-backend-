@@ -2,7 +2,7 @@ import mongoose from "mongoose";
 import logger from "../../config/logger.js";
 import ApiError from "../../utils/ApiError.js";
 import Order, { Refund, Return } from "./order.model.js";
-import Product from "../product/product.model.js";
+import { moveStock } from "../product/stock.js";
 import User from "../user/user.model.js";
 import { getStoreSettings } from "../admin/settings/storeSettings.js";
 import { createAdminNotification } from "../admin/notifications/notifications.service.js";
@@ -206,11 +206,8 @@ export const markPicked = async (ret, order, { note = null, notify = true } = {}
 export const restockReturn = async (ret, order) => {
   if (ret.restocked) return ret;
   for (const { line, qty } of returnedLines(ret, order)) {
-    const update = line.variantId
-      ? Product.updateOne({ _id: line.productId, "variants._id": line.variantId }, { $inc: { "variants.$.stock": qty } })
-      : Product.updateOne({ _id: line.productId }, { $inc: { stock: qty } });
     // eslint-disable-next-line no-await-in-loop
-    await update;
+    await moveStock({ productId: line.productId, variantId: line.variantId, qty });
   }
   ret.restocked = true;
   await logEvent(ret, "restocked", "Items restocked");

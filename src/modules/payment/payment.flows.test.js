@@ -81,6 +81,7 @@ const { default: express } = await import("express");
 const { default: env } = await import("../../config/env.js");
 const rzpService = await import("../../services/razorpay.service.js");
 const { default: Order, Refund, Return } = await import("../order/order.model.js");
+const { default: Checkout } = await import("../order/checkout.model.js");
 const { default: Cart } = await import("../cart/cart.model.js");
 const { default: Product } = await import("../product/product.model.js");
 const { default: User } = await import("../user/user.model.js");
@@ -217,6 +218,7 @@ const installStore = (Model, { createdAtTick = true } = {}) => {
 };
 
 installStore(Order);
+installStore(Checkout);
 installStore(Refund);
 installStore(Return);
 installStore(Cart);
@@ -366,7 +368,12 @@ const refundEntity = (providerRefundId, extra = {}) => ({
 const USER = "usr_1";
 const fakeReq = { admin: { id: "adm_1", email: "admin@example.test", role: "Super Admin" }, ip: "127.0.0.1", headers: {} };
 
-/** An order exactly as placeOrder leaves it: stock taken, Razorpay order created. */
+/**
+ * An unpaid order as placeOrder left it before unpaid checkouts were kept
+ * apart from orders: in `orders` already, stock taken, Razorpay order created.
+ * Any still waiting when the new version goes live must keep working. The new
+ * flow is covered end to end in order/checkout.mongo.test.js.
+ */
 const placeOnlineOrder = async ({ items = [{ price: 499, qty: 2 }, { price: 250.5, qty: 1 }], delivery = 40, discount = 0 } = {}) => {
   const lines = items.map((it, i) => ({
     productId: `prd_${i + 1}`,
@@ -991,20 +998,22 @@ describe("7. Admin Test Mode", () => {
     assert.equal(placed.razorpay.amount, 1000, "Rs 10, no delivery charge");
     assert.equal(gwTest.orders.size, 1);
     assert.equal(gw.orders.size, 0, "nothing created on the live account");
-    const order = await reload(Order, placed.order.id);
-    assert.equal(order.isTest, true);
-    assert.equal(order.payment.gatewayMode, "test");
-    assert.equal(order.delivery, 0);
+    assert.equal(await reload(Order, placed.order.id), null, "no order before the payment");
 
     // A signature made with the LIVE secret must not verify a test order.
     const forged = customerPays(placed.razorpay.orderId, { g: gwTest });
     await assert.rejects(
-      payment.verifyPayment(TESTER, { orderId: order._id, razorpayOrderId: placed.razorpay.orderId, ...forged }),
+      payment.verifyPayment(TESTER, { orderId: placed.order.id, razorpayOrderId: placed.razorpay.orderId, ...forged }),
       { code: "INVALID_SIGNATURE" },
     );
+    assert.equal(await reload(Order, placed.order.id), null, "nor after a forged one");
     const pay = customerPays(placed.razorpay.orderId, { g: gwTest, secret: "fake_sandbox_secret" });
-    const res = await payment.verifyPayment(TESTER, { orderId: order._id, razorpayOrderId: placed.razorpay.orderId, ...pay });
+    const res = await payment.verifyPayment(TESTER, { orderId: placed.order.id, razorpayOrderId: placed.razorpay.orderId, ...pay });
     assert.equal(res.order.payment.status, "paid");
+    const order = await reload(Order, placed.order.id);
+    assert.equal(order.isTest, true);
+    assert.equal(order.payment.gatewayMode, "test");
+    assert.equal(order.delivery, 0);
 
     await orderService.cancelOrder(TESTER, order._id, { reason: "testing refunds" });
     const [refund] = await refundsFor(order._id);
@@ -1024,11 +1033,11 @@ describe("7. Admin Test Mode", () => {
     const placed = await orderService.placeOrder(TESTER, { addressId: addr._id, payment: { method: "online" } });
     assert.equal(placed.razorpay.keyId, "rzp_test_fakeflows"); // the primary key in this suite
     assert.equal(placed.razorpay.amount, 2000);
+    const pay = customerPays(placed.razorpay.orderId);
+    await payment.verifyPayment(TESTER, { orderId: placed.order.id, razorpayOrderId: placed.razorpay.orderId, ...pay });
     const order = await reload(Order, placed.order.id);
     assert.equal(order.isTest, true);
     assert.equal(order.payment.gatewayMode, null);
-    const pay = customerPays(placed.razorpay.orderId);
-    await payment.verifyPayment(TESTER, { orderId: order._id, razorpayOrderId: placed.razorpay.orderId, ...pay });
     await orderService.cancelOrder(TESTER, order._id, { reason: "x" });
     assert.equal(gw.refunds.size, 1);
     assert.equal(gwTest.refunds.size, 0);
@@ -1074,6 +1083,8 @@ describe("7. Admin Test Mode", () => {
     const addr = await addressFor(TESTER);
     await cartService.addItem(TESTER, { productId: pen._id, qty: 1 });
     const placed = await orderService.placeOrder(TESTER, { addressId: addr._id, payment: { method: "online" } });
+    const pay = customerPays(placed.razorpay.orderId);
+    await payment.verifyPayment(TESTER, { orderId: placed.order.id, razorpayOrderId: placed.razorpay.orderId, ...pay });
     const order = await reload(Order, placed.order.id);
     assert.equal(order.isTest, false);
     assert.equal(placed.razorpay.keyId, "rzp_test_fakeflows");

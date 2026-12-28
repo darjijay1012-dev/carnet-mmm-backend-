@@ -1,12 +1,43 @@
 import { z } from "zod";
 
 const variantSchema = z.object({
+  // Sent back for a variant that already exists, so it keeps its identity:
+  // carts and past orders point at it.
+  id: z.string().trim().min(1).optional(),
+  // "color" = one of the product's colours.
   type: z.string().trim().optional().default("variant"),
-  value: z.string().trim().min(1),
+  value: z.string().trim().min(1, "Give every colour a name").max(40),
   priceOffset: z.number().default(0),
+  // Its own price. Null or missing = the product's price (plus priceOffset).
+  salePrice: z.number().positive().nullable().optional(),
   stock: z.number().int().min(0).default(0),
-  sku: z.string().trim().optional(),
+  sku: z.string().trim().nullable().optional(),
+  colorHex: z
+    .string()
+    .trim()
+    .regex(/^#[0-9a-fA-F]{6}$/, "Colour must look like #1A2B3C")
+    .nullable()
+    .optional(),
+  images: z.array(z.string().url()).max(8).default([]),
 });
+
+const variantsSchema = z
+  .array(variantSchema)
+  .max(30, "At most 30 colours")
+  .superRefine((list, ctx) => {
+    const colors = list.filter((v) => v.type === "color");
+    if (colors.length && colors.length !== list.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Colours can't be mixed with other kinds of variant" });
+    }
+    const seen = new Set();
+    list.forEach((v, i) => {
+      const key = v.value.toLowerCase();
+      if (seen.has(key)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [i, "value"], message: `"${v.value}" is listed twice` });
+      }
+      seen.add(key);
+    });
+  });
 
 export const listProductsSchema = z
   .object({
@@ -55,7 +86,7 @@ export const createProductSchema = z.object({
   images: z.array(z.string().url()).optional(),
   tags: z.array(z.string()).default([]),
   slug: z.string().trim().min(1),
-  variants: z.array(variantSchema).default([]),
+  variants: variantsSchema.default([]),
 });
 
 export const updateProductSchema = createProductSchema.partial();

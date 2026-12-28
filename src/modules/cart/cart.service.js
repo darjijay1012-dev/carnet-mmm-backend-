@@ -8,6 +8,8 @@ import Cart from "./cart.model.js";
 import Address from "../address/address.model.js";
 import { deliveryFor, getStoreSettings, lineWeightKg } from "../admin/settings/storeSettings.js";
 import { buyableFilter, classifyCart, isTester } from "../testMode/testMode.service.js";
+import { hasColors, isColor, resolveLine } from "../product/variants.js";
+import { heldByCheckout, lineKey } from "../order/checkout.service.js";
 
 // `sanitizeFilter: true` (config/database.js) wraps raw operator objects like
 // `{ $in: [...] }` in `$eq`, which breaks an `_id` lookup. mongoose.trusted()
@@ -22,16 +24,20 @@ const getOrCreateCart = async (userId) => {
   return Cart.create({ userId, items: [] });
 };
 
-const variantOf = (product, variantId) => {
-  if (!variantId) return null;
-  return product.variants?.find((v) => v._id === variantId) ?? null;
+/**
+ * How many of a line this customer can have. While they are at the payment
+ * step their own items are set aside for them (checkout.service.js) and so
+ * missing from the shelf; those still count as available to them.
+ */
+const stockFor = async (userId, product, variantId, wanted) => {
+  const { stock, needsColor } = resolveLine(product, variantId);
+  if (needsColor || wanted <= stock) return stock;
+  return stock + ((await heldByCheckout(userId)).get(lineKey(product._id, variantId)) ?? 0);
 };
 
-const buildLine = (product, item, shipping) => {
-  const variant = variantOf(product, item.variantId);
-  const unitPrice = variant?.salePrice ?? product.salePrice;
-  const mrp = variant?.mrp ?? product.mrp;
-  const stock = variant?.stock ?? product.stock;
+const buildLine = (product, item, shipping, held) => {
+  const { variant, unitPrice, mrp, stock: onShelf, needsColor, photo } = resolveLine(product, item.variantId);
+  const stock = needsColor ? 0 : onShelf + (held.get(lineKey(product._id, item.variantId)) ?? 0);
   return {
     id: item._id,
     productId: product._id,
@@ -39,7 +45,7 @@ const buildLine = (product, item, shipping) => {
     name: product.name,
     brand: product.brand,
     variantLabel: variant?.name ?? null,
-    thumbnail: product.thumbnail ?? product.images?.[0] ?? null,
+    thumbnail: photo,
     unitPrice,
     mrp,
     qty: item.qty,
@@ -132,16 +138,17 @@ const buildSummary = async (lines, appliedCouponCode, userId, state, { testOnly 
  */
 const hydrate = async (cart, { state } = {}) => {
   const ids = cart.items.map((i) => i.productId);
-  const [products, { shipping }, defaultAddress] = await Promise.all([
+  const [products, { shipping }, defaultAddress, held] = await Promise.all([
     ids.length ? Product.find({ _id: idIn(ids) }).lean() : [],
     getStoreSettings(),
     state === undefined && cart.userId
       ? Address.findOne({ userId: cart.userId, isDeleted: false, isDefault: true }).select("state").lean()
       : null,
+    ids.length ? heldByCheckout(cart.userId) : new Map(),
   ]);
   const byId = Object.fromEntries(products.map((p) => [p._id, p]));
   const lines = cart.items
-    .map((i) => (byId[i.productId] ? buildLine(byId[i.productId], i, shipping) : null))
+    .map((i) => (byId[i.productId] ? buildLine(byId[i.productId], i, shipping, held) : null))
     .filter(Boolean);
   const testOnly = lines.length > 0 && lines.every((l) => byId[l.productId]?.isTest);
   const summary = await buildSummary(
@@ -174,8 +181,10 @@ export const addItem = async (userId, { productId, variantId = null, qty }) => {
   if (variantId && !product.variants.some((v) => v._id === variantId)) {
     throw ApiError.badRequest("VARIANT_NOT_FOUND", "Variant does not exist for this product");
   }
-  const variant = product.variants.find((v) => v._id === variantId);
-  const stock = variant?.stock ?? product.stock;
+  if (!variantId && hasColors(product)) {
+    throw ApiError.badRequest("COLOR_REQUIRED", "Open the product and choose a colour first.", { field: "variantId" });
+  }
+  const stock = await stockFor(userId, product, variantId, qty);
   if (qty > stock) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${stock} in stock`);
 
   const cart = await getOrCreateCart(userId);
@@ -190,7 +199,8 @@ export const addItem = async (userId, { productId, variantId = null, qty }) => {
     (i) => i.productId === productId && i.variantId === variantId,
   );
   if (existing) {
-    if (existing.qty + qty > stock) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${stock} in stock`);
+    const most = await stockFor(userId, product, variantId, existing.qty + qty);
+    if (existing.qty + qty > most) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${most} in stock`);
     existing.qty += qty;
   } else {
     cart.items.push({ productId, variantId, qty });
@@ -209,8 +219,7 @@ export const updateItem = async (userId, itemId, qty) => {
   } else {
     const product = await Product.findById(item.productId).lean();
     if (!product) throw ApiError.notFound("PRODUCT_NOT_FOUND");
-    const variant = product.variants.find((v) => v._id === item.variantId);
-    const stock = variant?.stock ?? product.stock;
+    const stock = await stockFor(userId, product, item.variantId, qty);
     if (qty > stock) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${stock} in stock`);
     item.qty = qty;
   }
@@ -283,7 +292,14 @@ export const mergeGuestCart = async (userId, guestItems = []) => {
       continue;
     }
 
-    const variantId = guestItem.variantId ?? null;
+    // Older app versions could put a product in a guest cart without asking
+    // for its colour. Nobody is there to ask now, so take the first colour
+    // that is in stock rather than lose the item; the cart names it.
+    const variantId =
+      guestItem.variantId ??
+      (hasColors(product)
+        ? (product.variants.find((v) => isColor(v) && v.stock > 0) ?? product.variants.find(isColor))._id
+        : null);
     if (variantId && !product.variants?.some((v) => v._id === variantId)) {
       dropped.push({ productId: guestItem.productId, variantId, reason: "VARIANT_NOT_FOUND" });
       continue;

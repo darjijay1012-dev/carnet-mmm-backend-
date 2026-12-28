@@ -6,6 +6,7 @@ import ApiError from "../../utils/ApiError.js";
 import logger from "../../config/logger.js";
 import env from "../../config/env.js";
 import Order from "../order/order.model.js";
+import Checkout from "../order/checkout.model.js";
 import { Refund, Return } from "../order/order.model.js";
 import { applyReturnCourierStatus, failRefund, settleRefund } from "../order/returnFlow.service.js";
 import { verifyWebhookSignature } from "../../services/razorpay.service.js";
@@ -56,11 +57,19 @@ router.post(
         }
         case "payment.failed": {
           const pmt = evt.payload?.payment?.entity;
-          if (pmt) {
-            await Order.updateOne(
-              { "payment.razorpayOrderId": pmt.order_id, "payment.status": "pending" },
-              { $set: { "payment.status": "failed" } },
+          if (pmt?.order_id) {
+            // The customer can still try again on the same payment page, so
+            // nothing is given up here.
+            const r = await Checkout.updateOne(
+              { razorpayOrderId: pmt.order_id, status: "open" },
+              { $set: { paymentFailed: true } },
             );
+            if (!r.matchedCount) {
+              await Order.updateOne(
+                { "payment.razorpayOrderId": pmt.order_id, "payment.status": "pending" },
+                { $set: { "payment.status": "failed" } },
+              );
+            }
           }
           break;
         }

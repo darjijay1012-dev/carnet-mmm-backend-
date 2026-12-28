@@ -12,11 +12,14 @@ export const listSchema = z
 
 export const setStockSchema = z.object({
   stock: z.number().int().min(0),
+  // Which colour, for a product that comes in colours.
+  variantId: z.string().trim().min(1).optional(),
   reason: z.string().trim().optional().default(""),
 });
 
 export const adjustStockSchema = z.object({
   delta: z.number().int(),
+  variantId: z.string().trim().min(1).optional(),
   reason: z.string().trim().optional().default(""),
 });
 

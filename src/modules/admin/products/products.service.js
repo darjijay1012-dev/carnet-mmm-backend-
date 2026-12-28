@@ -5,6 +5,7 @@ import ApiError from "../../../utils/ApiError.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import { PRODUCT_STATUS } from "../admin.mappers.js";
 import { writeAudit } from "../models/auditLog.model.js";
+import { hasColors } from "../../product/variants.js";
 
 const lowStockThresholdOf = (p) => p.lowStockThreshold ?? 5;
 
@@ -31,12 +32,17 @@ const toAdminProduct = (p, categoryName, subcategoryName) => ({
   images: p.images ?? [],
   tags: p.tags ?? [],
   slug: p.slug,
+  hasColors: hasColors(p),
   variants: (p.variants ?? []).map((v) => ({
+    id: v._id,
     type: v.type ?? "variant",
-    value: v.value ?? v.name,
-    priceOffset: typeof v.priceOffset === "number" ? v.priceOffset : (v.salePrice ?? p.salePrice) - p.salePrice,
+    value: v.name,
+    priceOffset: (v.salePrice ?? p.salePrice) - p.salePrice,
+    salePrice: v.salePrice ?? p.salePrice,
     stock: v.stock ?? 0,
     sku: v.sku ?? null,
+    colorHex: v.colorHex ?? null,
+    images: v.images ?? [],
   })),
   lastRestocked: p.lastRestockedAt ?? p.updatedAt,
 });
@@ -84,7 +90,7 @@ export const list = async (q) => {
   }
   if (q.search) {
     const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-    filter.$or = [{ name: r }, { brand: r }, { sku: r }, { slug: r }];
+    filter.$or = [{ name: r }, { brand: r }, { sku: r }, { slug: r }, { "variants.sku": r }];
   }
 
   const [docs, total] = await Promise.all([
@@ -102,6 +108,44 @@ export const getById = async (id) => {
   return admin;
 };
 
+/**
+ * Variants as stored. One that already exists keeps its `_id` (matched by id,
+ * else by name), because carts and past orders refer to it: replacing the ids
+ * on every save would empty the colour out of every cart it is in.
+ */
+const buildVariants = (input, basePrice, existing = []) => {
+  const byId = new Map(existing.map((v) => [v._id, v]));
+  const taken = new Set(input.map((v) => v.id).filter((id) => byId.has(id)));
+  return input.map((v) => {
+    let before = byId.get(v.id);
+    if (!before) {
+      before = existing.find((e) => !taken.has(e._id) && e.name.toLowerCase() === v.value.toLowerCase());
+      if (before) taken.add(before._id);
+    }
+    return {
+      ...(before ? { _id: before._id } : {}),
+      type: v.type,
+      name: v.value,
+      sku: v.sku || null,
+      salePrice: Math.max(0, v.salePrice ?? basePrice + (v.priceOffset ?? 0)),
+      mrp: before?.mrp ?? null,
+      stock: v.stock ?? 0,
+      colorHex: v.colorHex ?? null,
+      images: v.images ?? [],
+      attributes: before?.attributes ?? {},
+    };
+  });
+};
+
+/**
+ * The photos a product in colours is listed with: those of its first colour
+ * that has any. Null when it has no colours, or none of them has a photo yet.
+ */
+const coverPhotos = (variants) => {
+  if (!hasColors({ variants })) return null;
+  return variants.find((v) => v.images.length)?.images ?? null;
+};
+
 const buildProductFromBody = async (body) => {
   const cat = await Category.findOne({
     $or: [{ _id: body.category }, { name: body.category }, { slug: body.category }],
@@ -114,6 +158,8 @@ const buildProductFromBody = async (body) => {
     );
     subId = sub?._id ?? null;
   }
+  const variants = buildVariants(body.variants ?? [], body.salePrice);
+  const images = coverPhotos(variants) ?? body.images ?? (body.imageUrl ? [body.imageUrl] : []);
   return {
     name: body.name,
     brand: body.brand,
@@ -134,18 +180,10 @@ const buildProductFromBody = async (body) => {
     bestSeller: body.bestSeller ?? false,
     newArrival: body.newArrival ?? false,
     isNew: body.newArrival ?? false,
-    thumbnail: body.imageUrl ?? body.images?.[0] ?? null,
-    images: body.images ?? (body.imageUrl ? [body.imageUrl] : []),
+    thumbnail: hasColors({ variants }) ? (images[0] ?? null) : (body.imageUrl ?? images[0] ?? null),
+    images,
     tags: body.tags ?? [],
-    variants: (body.variants ?? []).map((v) => ({
-      name: v.value,
-      sku: v.sku ?? null,
-      salePrice: body.salePrice + (v.priceOffset ?? 0),
-      stock: v.stock ?? 0,
-      type: v.type,
-      value: v.value,
-      priceOffset: v.priceOffset ?? 0,
-    })),
+    variants,
   };
 };
 
@@ -204,15 +242,21 @@ export const update = async (id, body, req) => {
     patch.subcategoryId = sub?._id ?? null;
   }
   if (body.variants !== undefined) {
-    patch.variants = body.variants.map((v) => ({
-      name: v.value,
-      sku: v.sku ?? null,
-      salePrice: (patch.salePrice ?? existing.salePrice) + (v.priceOffset ?? 0),
-      stock: v.stock ?? 0,
-      type: v.type,
-      value: v.value,
-      priceOffset: v.priceOffset ?? 0,
-    }));
+    patch.variants = buildVariants(
+      body.variants,
+      patch.salePrice ?? existing.salePrice,
+      existing.toObject().variants ?? [],
+    );
+    if (hasColors(patch)) {
+      patch.images = coverPhotos(patch.variants) ?? body.images ?? [];
+      patch.thumbnail = patch.images[0] ?? null;
+    }
+  } else if (patch.salePrice !== undefined && existing.variants.length) {
+    // Only the product's price changed: each variant keeps its difference.
+    const shift = patch.salePrice - existing.salePrice;
+    patch.variants = existing
+      .toObject()
+      .variants.map((v) => ({ ...v, salePrice: Math.max(0, (v.salePrice ?? existing.salePrice) + shift) }));
   }
 
   Object.assign(existing, patch);
@@ -260,6 +304,7 @@ export const duplicate = async (id, req) => {
     sku: original.sku ? `${original.sku}-COPY-${suffix.toUpperCase()}` : undefined,
     isActive: false,
     salesCount: 0,
+    variants: (original.variants ?? []).map(({ _id, ...v }) => v),
   };
   try {
     const doc = await Product.create(clone);

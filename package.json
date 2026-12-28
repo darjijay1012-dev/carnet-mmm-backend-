@@ -10,6 +10,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
+    "dev:local": "node --import ./scripts/local-env.mjs --watch scripts/dev-local.mjs",
+    "seed:local": "node --import ./scripts/local-env.mjs scripts/seed-local.mjs",
     "lint": "eslint .",
     "format": "prettier --write \"**/*.{js,json,md}\"",
     "invoice:preview": "node scripts/preview-invoice.js",

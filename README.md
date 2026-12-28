@@ -66,6 +66,24 @@ npm run dev               # node --watch src/server.js
 
 Then `GET http://localhost:4000/health`.
 
+### Local database (use this for development and testing)
+
+The project's `.env` points at the **production** database and holds **live** Razorpay keys. These commands never read it:
+
+```bash
+npm run seed:local        # once: admin login, demo catalogue, a book in 3 colours
+npm run dev:local         # API on :4000, photos on :4001, Razorpay stand-in on :4002
+```
+
+- Database: `carnet_local` on the MongoDB running on this computer. Any other host, or a live Razorpay key, stops the start-up (`scripts/local-env.mjs`).
+- No email, push, Slack or courier messages are sent, and cron jobs are off.
+- Product photos are stored in `tmp/local-uploads`, not the production bucket.
+- Your own settings go in `.env.local` (gitignored). Put a `rzp_test_…` key pair there to try Razorpay's real test page.
+- Admin panel: `npm run dev` in `carnet_mmm_admin` already talks to `localhost:4000`.
+- App: `flutter run --dart-define=BASE_URL=http://localhost:4000` after `adb reverse tcp:4000 tcp:4000` and `adb reverse tcp:4001 tcp:4001`.
+
+`npm test` includes end-to-end tests that create and drop their own `carnet_test_…` database on the same local MongoDB; they are skipped when it is not running.
+
 ### Dev shortcuts
 
 - OTP goes through MSG91 (`MSG91_AUTH_KEY`, `MSG91_OTP_TEMPLATE_ID`). Outside production, setting `DEV_OTP_BYPASS=true` — or simply leaving MSG91 unconfigured — selects a dev provider that sends no SMS and accepts the fixed code `123456`. This can never happen in production: startup fails if MSG91 credentials are missing or if `DEV_OTP_BYPASS` is enabled while `NODE_ENV=production`.

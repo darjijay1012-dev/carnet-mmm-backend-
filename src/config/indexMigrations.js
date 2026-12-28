@@ -1,6 +1,7 @@
 import logger from "./logger.js";
 import Order from "../modules/order/order.model.js";
 import User from "../modules/user/user.model.js";
+import Checkout from "../modules/order/checkout.model.js";
 
 /**
  * Index repairs that must run against every database, including production.
@@ -53,6 +54,10 @@ const listIndexes = async (collection) => {
 };
 
 export async function runIndexMigrations() {
+  // A collection newer than most databases: its indexes (including the one that
+  // clears out old checkouts) have to be created here for the same reason.
+  await Checkout.createIndexes().catch((err) => logger.error({ err }, "Checkout indexes could not be created."));
+
   for (const { model, legacyName, key, options } of REPAIRS) {
     const { collection } = model;
     try {

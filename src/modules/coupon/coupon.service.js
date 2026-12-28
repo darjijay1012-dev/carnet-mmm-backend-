@@ -135,6 +135,12 @@ export const listAvailable = async ({ userId, subtotal = 0, productIds = [], cat
     .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
 };
 
+/** Count a coupon as spent by an order that has really been placed. */
+export const recordCouponUsage = async ({ couponId, code, userId, orderId, discount }, { session = null } = {}) => {
+  await CouponUsage.create([{ couponId, code, userId, orderId, discount }], { session });
+  await Coupon.updateOne({ _id: couponId }, { $inc: { usedCount: 1 } }, { session });
+};
+
 /**
  * Give a coupon back when the order that spent it is cancelled before it was
  * fulfilled (payment abandoned, customer or store cancel). Without this a

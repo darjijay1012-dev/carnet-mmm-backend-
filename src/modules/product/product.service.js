@@ -36,7 +36,12 @@ const toCard = (p) => ({
   variants: (p.variants ?? []).map((v) => ({
     id: v._id,
     name: v.name,
+    // "color" → the app shows a swatch and switches to this colour's photos.
+    type: v.type ?? null,
+    colorHex: v.colorHex ?? null,
+    images: v.images ?? [],
     salePrice: v.salePrice,
+    mrp: v.mrp ?? null,
     stock: v.stock,
   })),
   tags: p.tags ?? [],

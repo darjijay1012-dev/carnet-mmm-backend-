@@ -3,11 +3,14 @@ import { ok } from "../../utils/ApiResponse.js";
 import ApiError from "../../utils/ApiError.js";
 import Order, { Refund, Return } from "./order.model.js";
 import { CANCELLABLE, STATUS_LABELS, customerTracking } from "./order.service.js";
+import { findUnpaidOrder } from "./checkout.service.js";
 import { canRequestReturn, returnLabel } from "./returns.controller.js";
 import { customerRefundView } from "./refundView.js";
 
 export const getTracking = asyncHandler(async (req, res) => {
-  const order = await Order.findOne({ _id: req.params.id, userId: req.user.id });
+  const order =
+    (await Order.findOne({ _id: req.params.id, userId: req.user.id })) ??
+    (await findUnpaidOrder(req.user.id, req.params.id));
   if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
 
   const [ret, refund] = await Promise.all([

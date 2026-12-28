@@ -448,11 +448,20 @@ interface Product {
 }
 
 interface ProductVariant {
-  type: string;                 // "size", "pack"
-  value: string;                // "A5", "Pack of 10"
+  id?: string;                  // send back when saving, or it becomes a new variant
+  type: string;                 // "color" = a colour of the product; also "size", "pack"
+  value: string;                // "Red", "A5", "Pack of 10"
   priceOffset: number;
+  salePrice?: number | null;    // its own price; null = the product's
   stock: number;
+  sku?: string | null;
+  colorHex?: string | null;     // "#D42B3C"
+  images?: string[];            // this colour's photos (max 8)
 }
+// A product with "color" variants (`hasColors: true`) cannot mix in other types.
+// Its `stock` is the sum of its colours and its `images` are the first colour's:
+// both are worked out by the server and ignored when sent. Inventory
+// `PATCH /inventory/:id/stock` and `/adjust` need `variantId` for such a product.
 ```
 
 ### 6.2 List Products

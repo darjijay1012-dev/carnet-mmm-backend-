@@ -435,8 +435,8 @@ Query: `category=school&subcategory=notebooks&q=spiral&minPrice=0&maxPrice=500&b
       "isNew": false,
       "isOutOfStock": false,
       "variants": [
-        { "id": "v_1", "name": "Single Line", "salePrice": 85, "stock": 12 },
-        { "id": "v_2", "name": "Squared", "salePrice": 85, "stock": 8 }
+        { "id": "v_1", "name": "Red", "type": "color", "colorHex": "#D42B3C", "images": ["https://cdn.carnet.app/p/01HEX/red.jpg"], "salePrice": 85, "mrp": null, "stock": 12 },
+        { "id": "v_2", "name": "Blue", "type": "color", "colorHex": "#2B5CD4", "images": ["https://cdn.carnet.app/p/01HEX/blue.jpg"], "salePrice": 85, "mrp": null, "stock": 8 }
       ],
       "tags": ["best-seller", "back-to-school"]
     }
@@ -701,7 +701,11 @@ Used by: `AddressSelectScreen` → `PaymentScreen` → `ProcessingScreen` / `Cod
 }
 ```
 
-Server creates `Order { status: 'pending_payment' }` and a Razorpay Order in one transaction. For COD, status goes straight to `'placed'`.
+COD: the order is created at once with status `placed` and the cart is emptied.
+
+Online: **no order is created yet.** The server opens a Razorpay order, sets the stock aside and keeps the priced order in the `checkouts` collection. The response describes that future order (its `id` and `orderNumber` do not change). The order document is created when the payment is confirmed (`/payments/verify`, the `payment.captured` webhook, or the reconciliation jobs), and only then are the paid items taken out of the cart and the coupon used up. A payment not completed within 30 minutes is given up and its stock returned.
+
+Errors: `ALREADY_PAID` (409) when an earlier payment by this customer turns out to have succeeded; `COLOR_UNAVAILABLE` (400) when a colour in the cart has been removed from the shop.
 
 ```json
 {
@@ -821,6 +825,12 @@ Errors: `INVALID_SIGNATURE` (400), `ORDER_ALREADY_PROCESSED` (409).
 
 ```json
 { "orderId": "ord_01HEX...", "reason": "user_dismissed" }
+```
+
+Puts the stock back. There is no order to cancel and the cart was never changed. Razorpay is asked first: if the payment did go through, the order is placed instead and the response says `paymentStatus: "paid"`. A payment the bank confirms after this still becomes an order.
+
+```json
+{ "order": { "id": "ord_01HEX...", "status": "cancelled", "paymentStatus": "cancelled" }, "restored": true }
 ```
 
 ### 11.4 Refund status

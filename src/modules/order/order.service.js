@@ -7,10 +7,13 @@ import Address from "../address/address.model.js";
 import { gstSummarySafe } from "./tax.summary.js";
 import User from "../user/user.model.js";
 import Product from "../product/product.model.js";
+import { resolveLine } from "../product/variants.js";
+import { moveOrderStock } from "../product/stock.js";
 import Cart from "../cart/cart.model.js";
 import { couponContext, hydrateCart, getOrCreateCart, resolveCartCoupon } from "../cart/cart.service.js";
-import { evaluateCoupon, releaseCouponUsage } from "../coupon/coupon.service.js";
-import { CouponUsage } from "../coupon/coupon.model.js";
+import { evaluateCoupon, recordCouponUsage, releaseCouponUsage } from "../coupon/coupon.service.js";
+import { cancelPayment, settleOpenCheckouts } from "../payment/payment.service.js";
+import { findUnpaidOrder, openCheckout } from "./checkout.service.js";
 import { createOrder as createRzpOrder, keyIdFor } from "../../services/razorpay.service.js";
 import { buyableFilter, classifyCart, gatewayForTestOrder } from "../testMode/testMode.service.js";
 import { resolvePaymentPolicy } from "../admin/settings/paymentPolicy.js";
@@ -303,7 +306,16 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
     throw new ApiError(503, "MAINTENANCE", general.maintenanceMessage || "The store is under maintenance. Please try again shortly.");
   }
 
-  const visible = await buyableFilter(userId);
+  // An earlier visit to the payment page may still be holding stock. Usually
+  // that is just the customer trying again, so let it go; but if that payment
+  // did go through, stop here instead of charging them twice.
+  const [visible, alreadyPaid] = await Promise.all([buyableFilter(userId), settleOpenCheckouts(userId)]);
+  if (alreadyPaid) {
+    throw ApiError.conflict(
+      "ALREADY_PAID",
+      `Your earlier payment went through, so order #${alreadyPaid.orderNumber} is already placed. You can see it in your orders.`,
+    );
+  }
   let isTestOrder = false;
   let gateway = "primary";
 
@@ -316,10 +328,10 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
       if (!cartDoc || !cartDoc.items.length) throw ApiError.badRequest("CART_EMPTY", "Cart is empty");
 
       // Amount-independent gate (store mode, blocked pincode, gateway present),
-      // checked BEFORE the loop below decrements stock. On a standalone mongod
-      // the surrounding transaction is a no-op fallback, so a rejection after
-      // the loop would leave stock decremented for an order that was never
-      // created. The amount-dependent limits are re-checked once `total` exists.
+      // so a refusal comes before the cart is priced. The amount-dependent
+      // limits are checked again once `total` exists. Nothing is written until
+      // every check has passed: on a standalone mongod the surrounding
+      // transaction is a no-op fallback that could not undo it.
       assertMethodAllowed(
         payment.method,
         await resolvePaymentPolicy({ pincode: address.pincode }),
@@ -342,27 +354,15 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
       for (const it of cartDoc.items) {
         const product = byId[it.productId];
         if (!product) throw ApiError.badRequest("PRODUCT_UNAVAILABLE", `An item is no longer available`);
-        const variant = it.variantId ? product.variants.find((v) => v._id === it.variantId) : null;
-        const unitPrice = variant?.salePrice ?? product.salePrice;
-        const mrp = variant?.mrp ?? product.mrp;
-        const stock = variant?.stock ?? product.stock;
+        const { variant, unitPrice, mrp, stock, needsColor, photo } = resolveLine(product, it.variantId);
+        if (needsColor) {
+          throw ApiError.badRequest(
+            "COLOR_UNAVAILABLE",
+            `The colour of ${product.name} in your cart is no longer available. Remove it and choose another colour.`,
+          );
+        }
         if (it.qty > stock) {
           throw ApiError.badRequest("OUT_OF_STOCK", `Insufficient stock for ${product.name}`);
-        }
-
-        // decrement stock atomically
-        if (variant) {
-          await Product.updateOne(
-            { _id: product._id, "variants._id": variant._id },
-            { $inc: { "variants.$.stock": -it.qty, salesCount: it.qty } },
-            { session },
-          );
-        } else {
-          await Product.updateOne(
-            { _id: product._id },
-            { $inc: { stock: -it.qty, salesCount: it.qty } },
-            { session },
-          );
         }
 
         const lineTotal = unitPrice * it.qty;
@@ -371,11 +371,11 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
         weightKg += lineWeight;
         items.push({
           productId: product._id,
-          variantId: it.variantId,
+          variantId: variant?._id ?? null,
           name: product.name,
           brand: product.brand,
           variantLabel: variant?.name ?? null,
-          thumbnail: product.thumbnail ?? product.images?.[0] ?? null,
+          thumbnail: photo,
           unitPrice,
           mrp,
           qty: it.qty,
@@ -416,41 +416,33 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
         await resolvePaymentPolicy({ orderTotal: total, pincode: address.pincode }),
       );
 
-      const [order] = await Order.create(
-        [
-          {
-            userId,
-            isTest: isTestOrder,
-            status: payment.method === "cod" ? "placed" : "pending_payment",
-            items,
-            subtotal,
-            delivery,
-            deliveryBreakdown,
-            discount,
-            couponCode: code ?? null,
-            total,
-            address: snapshotAddress(address),
-            payment: { method: payment.method, status: "pending", gatewayMode: gateway === "test" ? "test" : null },
-            timeline: baseTimeline(),
-            // Left unset (was always now + 36h). The admin sets the expected
-            // delivery date from Delivery → Update tracking; the app shows it
-            // only once set.
-            expectedDeliveryAt: null,
-          },
-        ],
-        { session },
-      );
-
-      if (couponDoc) {
-        await CouponUsage.create(
-          [{ couponId: couponDoc._id, code: couponDoc.code, userId, orderId: order._id, discount }],
-          { session },
-        );
-        couponDoc.usedCount = (couponDoc.usedCount ?? 0) + 1;
-        await couponDoc.save({ session });
-      }
+      const order = new Order({
+        userId,
+        isTest: isTestOrder,
+        status: payment.method === "cod" ? "placed" : "pending_payment",
+        items,
+        subtotal,
+        delivery,
+        deliveryBreakdown,
+        discount,
+        couponCode: code ?? null,
+        total,
+        address: snapshotAddress(address),
+        payment: { method: payment.method, status: "pending", gatewayMode: gateway === "test" ? "test" : null },
+        timeline: baseTimeline(),
+        // Left unset (was always now + 36h). The admin sets the expected
+        // delivery date from Delivery → Update tracking; the app shows it
+        // only once set.
+        expectedDeliveryAt: null,
+      });
+      await order.validate();
+      const coupon = couponDoc ? { couponId: couponDoc._id, code: couponDoc.code, discount } : null;
 
       if (payment.method === "online") {
+        // Not an order yet: it becomes one when the payment is confirmed
+        // (checkout.service.js). Until then nothing is written to `orders`, the
+        // coupon is unspent and the cart stays exactly as it is, so a customer
+        // who cancels the payment simply still has their cart.
         rzpOrder = await createRzpOrder({
           amountInPaise: Math.round(total * 100),
           currency: "INR",
@@ -459,13 +451,16 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
           gateway,
         });
         order.payment.razorpayOrderId = rzpOrder.id;
+        await openCheckout(order, { coupon, session });
+      } else {
+        await moveOrderStock(items, -1, { withSales: true, session });
         await order.save({ session });
+        if (coupon) await recordCouponUsage({ ...coupon, userId, orderId: order._id }, { session });
+        // clear cart
+        cartDoc.items = [];
+        cartDoc.appliedCouponCode = null;
+        await cartDoc.save({ session });
       }
-
-      // clear cart
-      cartDoc.items = [];
-      cartDoc.appliedCouponCode = null;
-      await cartDoc.save({ session });
 
       resultOrder = order;
     });
@@ -559,7 +554,9 @@ export const listOrders = async (userId, query) => {
 };
 
 export const getOrder = async (userId, id) => {
-  const order = await Order.findOne({ _id: id, userId });
+  // The app asks about the payment it has just started by this same id, before
+  // there is an order behind it.
+  const order = (await Order.findOne({ _id: id, userId })) ?? (await findUnpaidOrder(userId, id));
   if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
   const ret = await Return.findOne({ orderId: order._id }).sort({ createdAt: -1 }).lean();
   const [refund, latestRefund] = await Promise.all([
@@ -573,7 +570,14 @@ export const getOrder = async (userId, id) => {
 
 export const cancelOrder = async (userId, id, { reason, notes }) => {
   const order = await Order.findOne({ _id: id, userId });
-  if (!order) throw ApiError.notFound("ORDER_NOT_FOUND");
+  if (!order) {
+    // Not paid yet, so there is no order to cancel, only a payment to give up
+    // (404 when there is neither). If it turns out to be paid, it is an order
+    // now and is cancelled and refunded as one.
+    const r = await cancelPayment(userId, { orderId: id, reason });
+    if (r.order.paymentStatus === "paid") return cancelOrder(userId, id, { reason, notes });
+    return orderResponse(await findUnpaidOrder(userId, id));
+  }
   if (!CANCELLABLE.includes(order.status)) {
     throw ApiError.conflict("NOT_CANCELLABLE", "Order can no longer be cancelled");
   }
@@ -589,16 +593,7 @@ export const cancelOrder = async (userId, id, { reason, notes }) => {
   const refund = await refundCancelledOrder(order, reason);
 
   // restock — best effort
-  for (const item of order.items) {
-    if (item.variantId) {
-      await Product.updateOne(
-        { _id: item.productId, "variants._id": item.variantId },
-        { $inc: { "variants.$.stock": item.qty } },
-      );
-    } else {
-      await Product.updateOne({ _id: item.productId }, { $inc: { stock: item.qty } });
-    }
-  }
+  await moveOrderStock(order.items, +1);
 
   await order.save();
   if (refund?.settled) await settleRefund(refund.doc);

@@ -30,13 +30,16 @@ export const remove = async (userId, productId) => {
 
 export const moveAllToCart = async (userId) => {
   const entries = await Wishlist.find({ userId }).lean();
+  const needColor = [];
   for (const e of entries) {
     try {
       await cartService.addItem(userId, { productId: e.productId, qty: 1 });
-    } catch {
+    } catch (err) {
       // skip out-of-stock / missing products silently — the user still keeps wishlist clean below
+      if (err?.code === "COLOR_REQUIRED") needColor.push(e.productId);
     }
   }
-  await Wishlist.deleteMany({ userId });
+  // One that comes in colours stays: only the customer can say which they want.
+  await Wishlist.deleteMany({ userId, productId: { $nin: needColor } });
   return cartService.getCart(userId);
 };
