@@ -17,8 +17,8 @@ const t = (op) => mongoose.trusted(op);
  */
 export const flashSaleAlert = {
   key: "flash-sale-alert",
-  title: "Flash sale alert",
-  description: "Pushes an offer banner to customers as soon as its start date passes.",
+  title: "New offer banner",
+  description: "Tells customers about an app banner on the day it starts.",
   schedule: "*/15 * * * *",
   category: "offers",
   defaultEnabled: true,

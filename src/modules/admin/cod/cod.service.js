@@ -1,6 +1,9 @@
+import mongoose from "mongoose";
+
 import Order from "../../order/order.model.js";
 import CodCollection, { CodReconciliation } from "../models/codCollection.model.js";
 import ApiError from "../../../utils/ApiError.js";
+import { DAY_MS, startOfShopDay, startOfShopMonth } from "../../../utils/shopDay.js";
 import { buildMeta, parsePagination } from "../admin.response.js";
 import { writeAudit } from "../models/auditLog.model.js";
 
@@ -9,7 +12,10 @@ const ensureCollection = async (order) => {
   if (order.payment?.method !== "cod") return null;
   const existing = await CodCollection.findOne({ orderId: order._id });
   if (existing) return existing;
-  return CodCollection.create({
+  // Delivered is not the same as paid: the cash is in only once someone says so
+  // (`confirm`), and that is also what lets the invoice be made.
+  const paid = order.payment?.status === "paid";
+  const row = {
     orderId: order._id,
     customerId: order.userId,
     customer: order.address?.name ?? "—",
@@ -18,20 +24,30 @@ const ensureCollection = async (order) => {
     agentId: order.deliveryAgent?.id ?? null,
     agentName: order.deliveryAgent?.name ?? null,
     zone: order.zone ?? null,
-    collectionStatus: order.status === "delivered" ? "Collected" : "Pending",
-    collected: order.status === "delivered" ? order.total : null,
+    collectionStatus: paid ? "Collected" : "Pending",
+    collected: paid ? order.total : null,
     date: order.placedAt,
-  });
+  };
+  try {
+    return await CodCollection.create(row);
+  } catch (err) {
+    // The page asks for the list and the totals at the same moment, so both can
+    // find a new cash order missing. The other request has just added it.
+    if (err?.code !== 11000) throw err;
+    return CodCollection.findOne({ orderId: order._id });
+  }
 };
 
-const toRow = (c) => ({
+const toRow = (c, orderNumber) => ({
   orderId: c.orderId,
+  ...(orderNumber ? { orderNumber } : {}),
   customer: c.customer,
   address: c.address,
   amount: c.amount,
   agent: c.agentName ?? "Unassigned",
   collectionStatus: c.collectionStatus,
   collected: c.collected,
+  collectedAt: c.confirmedAt ?? null,
   date: c.date,
 });
 
@@ -42,13 +58,25 @@ const ensureCovered = async (filter) => {
   return filter;
 };
 
+/** No cash will ever come for these, so they are not waiting to be collected. */
+const cancelledIds = () => Order.distinct("_id", { "payment.method": "cod", status: "cancelled" });
+
 export const list = async (q) => {
   const { page, limit, skip } = parsePagination(q);
   await ensureCovered();
-  const filter = {};
+  const filter = { orderId: mongoose.trusted({ $nin: await cancelledIds() }) };
   if (q.agent) filter.agentId = q.agent;
   if (q.zone) filter.zone = q.zone;
   if (q.status && q.status !== "All") filter.collectionStatus = q.status;
+  if (q.search?.trim()) {
+    const r = new RegExp(q.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    const orders = await Order.find({ "payment.method": "cod", orderNumber: r }).select("_id").limit(200).lean();
+    filter.$or = [
+      { customer: r },
+      { address: r },
+      { orderId: mongoose.trusted({ $in: orders.map((o) => o._id) }) },
+    ];
+  }
   if (q.date) {
     const start = new Date(q.date);
     start.setHours(0, 0, 0, 0);
@@ -60,20 +88,23 @@ export const list = async (q) => {
     CodCollection.find(filter).sort({ date: -1 }).skip(skip).limit(limit).lean(),
     CodCollection.countDocuments(filter),
   ]);
-  return { data: docs.map(toRow), meta: buildMeta(page, limit, total) };
+  const orders = await Order.find({ _id: mongoose.trusted({ $in: docs.map((d) => d.orderId) }) })
+    .select("orderNumber")
+    .lean();
+  const numbers = new Map(orders.map((o) => [o._id, o.orderNumber]));
+  return { data: docs.map((d) => toRow(d, numbers.get(d.orderId))), meta: buildMeta(page, limit, total) };
 };
 
 export const summary = async ({ date } = {}) => {
   await ensureCovered();
-  const day = date ? new Date(date) : new Date();
-  day.setHours(0, 0, 0, 0);
-  const dayEnd = new Date(day);
-  dayEnd.setDate(dayEnd.getDate() + 1);
-  const monthStart = new Date(day.getFullYear(), day.getMonth(), 1);
+  const day = startOfShopDay(0, date ? new Date(date) : new Date());
+  const dayEnd = new Date(day.getTime() + DAY_MS);
+  const monthStart = startOfShopMonth(day);
 
+  const live = { orderId: { $nin: await cancelledIds() } };
   const [today, pending, thisMonth] = await Promise.all([
     CodCollection.aggregate([
-      { $match: { date: { $gte: day, $lt: dayEnd } } },
+      { $match: { ...live, date: { $gte: day, $lt: dayEnd } } },
       {
         $group: {
           _id: null,
@@ -83,7 +114,7 @@ export const summary = async ({ date } = {}) => {
       },
     ]),
     CodCollection.aggregate([
-      { $match: { collectionStatus: "Pending" } },
+      { $match: { ...live, collectionStatus: "Pending" } },
       { $group: { _id: null, v: { $sum: "$amount" } } },
     ]),
     CodCollection.aggregate([
@@ -110,7 +141,12 @@ export const summary = async ({ date } = {}) => {
 };
 
 export const confirm = async (orderId, body, req) => {
-  const doc = await CodCollection.findOne({ orderId });
+  let doc = await CodCollection.findOne({ orderId });
+  if (!doc) {
+    // Confirmed from the order itself, before anyone opened the cash page.
+    const order = await Order.findOne({ _id: orderId, "payment.method": "cod" }).lean();
+    if (order) doc = await ensureCollection(order);
+  }
   if (!doc) throw ApiError.notFound("NOT_FOUND", "COD record not found");
   doc.collectionStatus = "Collected";
   doc.collected = body.amount;

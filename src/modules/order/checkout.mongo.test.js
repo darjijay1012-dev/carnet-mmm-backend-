@@ -46,6 +46,7 @@ const { connectDatabase } = await import("../../config/database.js");
 const { runIndexMigrations } = await import("../../config/indexMigrations.js");
 const rzp = await import("../../services/razorpay.service.js");
 const { signAccessToken } = await import("../../utils/jwt.js");
+const { startOfShopDay } = await import("../../utils/shopDay.js");
 const { default: Order } = await import("./order.model.js");
 const { default: Checkout } = await import("./checkout.model.js");
 const { default: Cart } = await import("../cart/cart.model.js");
@@ -306,7 +307,7 @@ describe("Colours and online checkout on MongoDB", { skip: reachable ? false : "
     test("A8 inventory: stock is set per colour, by hand or by CSV", async () => {
       const p = await colours();
       const [red, blue] = p.variants;
-      await refused("COLOR_REQUIRED", "PATCH", `/v1/admin/inventory/${p.id}/stock`, { token: adminToken, body: { stock: 50 } });
+      await refused("CHOICE_REQUIRED", "PATCH", `/v1/admin/inventory/${p.id}/stock`, { token: adminToken, body: { stock: 50 } });
       const set = await admin("PATCH", `/inventory/${p.id}/stock`, { stock: 7, variantId: red.id });
       assert.equal(set.stock, 12);
       assert.equal(await stockOf(p.id, "Red"), 7);
@@ -335,7 +336,7 @@ describe("Colours and online checkout on MongoDB", { skip: reachable ? false : "
       const p = await colours();
       const [red, blue] = p.variants;
       const c = await customer();
-      await c.refused("COLOR_REQUIRED", "POST", "/cart/items", { productId: p.id, qty: 1 });
+      await c.refused("CHOICE_REQUIRED", "POST", "/cart/items", { productId: p.id, qty: 1 });
       await c.add(p.id, 1, red.id);
       const cart = await c.add(p.id, 2, blue.id);
       assert.deepEqual(
@@ -380,7 +381,7 @@ describe("Colours and online checkout on MongoDB", { skip: reachable ? false : "
       await admin("PATCH", `/products/${p.id}`, { variants: [p.variants[1]] });
       const cart = await c.as("GET", "/cart");
       assert.deepEqual([cart.items[0].stock, cart.items[0].variantLabel], [0, null]);
-      await c.refusedCheckout("COLOR_UNAVAILABLE", "cod");
+      await c.refusedCheckout("CHOICE_UNAVAILABLE", "cod");
       assert.equal(await stockOf(p.id), 5);
     });
 
@@ -402,6 +403,162 @@ describe("Colours and online checkout on MongoDB", { skip: reachable ? false : "
       const c = await customer();
       const cart = await c.as("POST", "/cart/merge", { items: [{ productId: p.id, qty: 1 }] });
       assert.equal(cart.items[0].variantLabel, "Blue");
+    });
+  });
+
+  // ════════════════════════════════════════════════════════════════════
+  describe("E. Size, lines and other choices", () => {
+    const SIZE = { key: "size", label: "Size", values: [{ value: "A4" }, { value: "A5" }] };
+    const LINES = { key: "lines", label: "Lines", values: [{ value: "Single line" }, { value: "Double line" }] };
+    const COLOUR = {
+      key: "color", label: "Colour",
+      values: [{ value: "Red", hex: "#D42B3C", images: [photo("red-1"), photo("red-2")] }, { value: "Blue", hex: "#2B5CD4", images: [photo("blue-1")] }],
+    };
+    const one = (size, lines, color, stock, over = {}) => ({
+      type: "option", options: { size, lines, color }, stock,
+      ...(size === "A4" ? { mrp: 200, salePrice: 150 } : { mrp: 120, salePrice: 90 }), ...over,
+    });
+    // A5 double line is not made in blue: that combination is simply not there.
+    const register = (over = {}) => {
+      n += 1;
+      return admin("POST", "/products", {
+        name: `Register ${n}`, brand: "Vision", category: category.name, slug: `register-${n}`, mrp: 200, salePrice: 150,
+        status: "Active", kind: "book", optionGroups: [SIZE, LINES, COLOUR],
+        variants: [
+          one("A4", "Single line", "Red", 5), one("A4", "Double line", "Red", 4), one("A4", "Single line", "Blue", 3),
+          one("A4", "Double line", "Blue", 0), one("A5", "Single line", "Red", 6), one("A5", "Double line", "Red", 2),
+          one("A5", "Single line", "Blue", 1),
+        ],
+        ...over,
+      });
+    };
+    const pick = (p, name) => p.variants.find((v) => v.value === name || v.name === name);
+
+    test("E1 a book in 2 sizes, 2 line types and 2 colours is one product", async () => {
+      const p = await register();
+      assert.equal(p.kind, "book");
+      assert.equal(p.hasChoices, true);
+      assert.equal(p.stock, 21);
+      assert.deepEqual([p.salePrice, p.mrp], [90, 120], "listed from its lowest price");
+      assert.equal(p.imageUrl, photo("red-1"));
+      const seen = await ok("GET", `/v1/products/${p.id}`);
+      assert.deepEqual(seen.optionGroups.map((g) => [g.label, g.values.map((v) => v.value)]), [
+        ["Size", ["A4", "A5"]], ["Lines", ["Single line", "Double line"]], ["Colour", ["Red", "Blue"]],
+      ]);
+      assert.deepEqual(seen.optionGroups[2].values[1], COLOUR.values[1]);
+      assert.equal(seen.variants.length, 7);
+      const v = pick(seen, "A4 · Single line · Blue");
+      assert.deepEqual([v.options, v.salePrice, v.mrp, v.stock], [{ size: "A4", lines: "Single line", color: "Blue" }, 150, 200, 3]);
+      assert.equal(pick(seen, "A5 · Double line · Blue"), undefined);
+    });
+
+    test("E2 the cart and the order say exactly which one, with its price and photo", async () => {
+      const p = await register();
+      const c = await customer();
+      await c.refused("CHOICE_REQUIRED", "POST", "/cart/items", { productId: p.id, qty: 1 });
+      await c.add(p.id, 2, pick(p, "A5 · Double line · Red").id);
+      const cart = await c.add(p.id, 1, pick(p, "A4 · Single line · Blue").id);
+      assert.deepEqual(cart.items.map((i) => [i.variantLabel, i.unitPrice, i.mrp, i.thumbnail, i.stock]), [
+        ["A5 · Double line · Red", 90, 120, photo("red-1"), 2],
+        ["A4 · Single line · Blue", 150, 200, photo("blue-1"), 3],
+      ]);
+      await c.refused("OUT_OF_STOCK", "POST", "/cart/items", { productId: p.id, qty: 1, variantId: pick(p, "A4 · Double line · Blue").id });
+
+      const placed = await c.checkout();
+      await c.cancel(placed);
+      assert.equal(await stockOf(p.id), 21);
+      const again = await c.checkout();
+      await c.verify(again, pays(again.razorpay.orderId));
+      assert.deepEqual([await stockOf(p.id, "A5 · Double line · Red"), await stockOf(p.id, "A4 · Single line · Blue"), await stockOf(p.id)], [0, 2, 18]);
+      const order = await admin("GET", `/orders/${again.order.orderNumber}`);
+      assert.deepEqual(order.items.map((i) => [i.variant, i.imageUrl]), [["A5 · Double line · Red", photo("red-1")], ["A4 · Single line · Blue", photo("blue-1")]]);
+    });
+
+    test("E3 one size and one line type is not a choice: bought straight away, and still named", async () => {
+      const p = await single({
+        kind: "book", optionGroups: [{ ...SIZE, values: [{ value: "A5" }] }, { ...LINES, values: [{ value: "Single line" }] }],
+      });
+      assert.equal(p.hasChoices, false);
+      assert.equal(p.stock, 10);
+      const c = await customer();
+      const cart = await c.add(p.id, 1);
+      assert.equal(cart.items[0].variantLabel, "A5 · Single line");
+      const { order } = await c.checkout("cod");
+      assert.equal((await c.as("GET", `/orders/${order.id}`)).items[0].variantLabel, "A5 · Single line");
+      assert.equal(await stockOf(p.id), 9);
+    });
+
+    test("E4 a mistake is refused in words the owner can act on", async () => {
+      const bad = async (words, optionGroups, variants) => {
+        const r = await refused("VALIDATION_ERROR", "POST", "/v1/admin/products", {
+          token: adminToken,
+          body: { name: "X", brand: "X", category: category.name, slug: `bad-${(n += 1)}`, mrp: 200, salePrice: 150, optionGroups, variants },
+        });
+        assert.match(r.body.error?.message ?? r.body.message, words);
+      };
+      const v = (options, stock = 1) => ({ type: "option", options, stock });
+      await bad(/stock for each size/i, [SIZE], []);
+      await bad(/stock for A5, or take it off/, [SIZE], [v({ size: "A4" })]);
+      await bad(/A4 is there twice/, [SIZE], [v({ size: "A4" }), v({ size: "A4" }), v({ size: "A5" })]);
+      await bad(/choose its size/, [SIZE], [v({ size: "A3" })]);
+      await bad(/doesn't match/, [SIZE, LINES], [v({ size: "A4" })]);
+      await bad(/listed twice/, [{ ...SIZE, values: [{ value: "A4" }, { value: "a4" }] }], [v({ size: "A4" })]);
+      await bad(/there twice/, [SIZE, { ...LINES, label: "Size" }], [v({ size: "A4", lines: "Single line" })]);
+    });
+
+    test("E5 adding sizes to a product already sold in colours keeps it in people's carts", async () => {
+      const p = await colours();
+      const [red, blue] = p.variants;
+      const c = await customer();
+      await c.add(p.id, 1, red.id);
+      const edited = await admin("PATCH", `/products/${p.id}`, {
+        images: [], optionGroups: [SIZE, COLOUR],
+        variants: [
+          { id: red.id, type: "option", options: { size: "A4", color: "Red" }, stock: 3, salePrice: 100 },
+          { id: blue.id, type: "option", options: { size: "A4", color: "Blue" }, stock: 5, salePrice: 110 },
+          { type: "option", options: { size: "A5", color: "Red" }, stock: 2, salePrice: 60 },
+        ],
+      });
+      assert.equal(edited.variants[0].id, red.id);
+      assert.equal(edited.variants[0].sku, red.sku, "a SKU the form doesn't show survives");
+      assert.equal(edited.salePrice, 60);
+      const cart = await c.as("GET", "/cart");
+      assert.deepEqual([cart.items[0].variantLabel, cart.items[0].stock, cart.items[0].unitPrice], ["A4 · Red", 3, 100]);
+      // And back to a single item: the cart line is that item again.
+      const back = await admin("PATCH", `/products/${p.id}`, { optionGroups: [], variants: [], stock: 4, images: [photo("plain")] });
+      assert.deepEqual([back.hasChoices, back.stock, back.images], [false, 4, [photo("plain")]]);
+      assert.deepEqual((await c.as("GET", "/cart")).items.map((i) => [i.variantLabel, i.stock]), [[null, 4]]);
+    });
+
+    test("E6 a size taken off the shelf can't be ordered from an old cart", async () => {
+      const p = await register();
+      const c = await customer();
+      await c.add(p.id, 1, pick(p, "A5 · Single line · Blue").id);
+      await admin("PATCH", `/products/${p.id}`, {
+        optionGroups: [{ ...SIZE, values: [{ value: "A4" }] }, LINES, COLOUR],
+        variants: p.variants.filter((v) => v.options.size === "A4").map((v) => ({ id: v.id, type: "option", options: v.options, stock: v.stock, salePrice: v.salePrice, mrp: v.mrp })),
+      });
+      assert.equal((await c.as("GET", "/cart")).items[0].stock, 0);
+      await c.refusedCheckout("CHOICE_UNAVAILABLE", "cod");
+    });
+
+    test("E7 inventory, copy, status switch and wishlist know about them", async () => {
+      const p = await register();
+      const v = pick(p, "A4 · Single line · Red");
+      await refused("CHOICE_REQUIRED", "PATCH", `/v1/admin/inventory/${p.id}/stock`, { token: adminToken, body: { stock: 50 } });
+      assert.equal((await admin("PATCH", `/inventory/${p.id}/stock`, { stock: 15, variantId: v.id })).stock, 31);
+      const row = (await ok("GET", `/v1/admin/inventory?search=${encodeURIComponent(p.name)}`, { token: adminToken })).data[0];
+      assert.deepEqual([row.choices.length, row.choices[0].name, row.choices[0].stock, row.choices[0].colorHex], [7, "A4 · Single line · Red", 15, "#D42B3C"]);
+      const copy = await admin("POST", `/products/${p.id}/duplicate`);
+      assert.deepEqual(copy.optionGroups, p.optionGroups);
+      assert.ok(copy.variants.every((x) => !p.variants.some((o) => o.id === x.id)));
+      const off = await admin("PATCH", `/products/${p.id}`, { status: "Draft" });
+      assert.deepEqual(off.variants.map((x) => x.id), p.variants.map((x) => x.id));
+      await admin("PATCH", `/products/${p.id}`, { status: "Active" });
+      const c = await customer();
+      await c.as("POST", "/wishlist", { productId: p.id });
+      assert.equal((await c.as("POST", "/wishlist/move-all-to-cart")).items.length, 0);
+      assert.equal((await c.as("GET", "/wishlist")).data.length, 1);
     });
   });
 
@@ -670,6 +827,217 @@ describe("Colours and online checkout on MongoDB", { skip: reachable ? false : "
       const cancelled = await c.as("POST", `/orders/${placed.order.id}/cancel`, { reason: "Changed my mind" });
       assert.deepEqual([cancelled.status, cancelled.payment.status], ["cancelled", "refunded"]);
       assert.deepEqual([await stockOf(p.id, "Red"), await stockOf(p.id)], [3, 8]);
+    });
+  });
+
+  // ════════════════════════════════════════════════════════════════════
+  describe("G. Choices the shop makes up itself", () => {
+    const COVER = { key: "own_1", label: "Cover", style: "list", note: "Hard lasts longer", values: [{ value: "Soft" }, { value: "Hard" }] };
+    const NAME = { key: "own_9", label: "Name to print", note: "In English letters", max: 12 };
+    const v = (options, stock) => ({ type: "option", options, stock });
+    const diary = (over = {}) =>
+      single({ stock: 0, optionGroups: [COVER], variants: [v({ own_1: "Soft" }, 6), v({ own_1: "Hard" }, 4)], textFields: [NAME], ...over });
+    const shown = async (p) => (await ok("GET", `/v1/products/${p.id}`));
+
+    test("G1 its name, look and explanation are kept, and reach the app", async () => {
+      const p = await diary();
+      const seen = await shown(p);
+      assert.deepEqual([seen.optionGroups[0].label, seen.optionGroups[0].style, seen.optionGroups[0].note], ["Cover", "list", "Hard lasts longer"]);
+      assert.deepEqual(seen.textFields, [{ key: "own_9", label: "Name to print", note: "In English letters", required: true, max: 12 }]);
+      // Saved without saying how it looks: colours as dots, the rest as buttons.
+      const plain = await shown(await colours());
+      assert.deepEqual([plain.optionGroups[0].style, plain.textFields], ["colors", []]);
+      const edited = await admin("PATCH", `/products/${p.id}`, { textFields: [] });
+      assert.deepEqual([edited.textFields, edited.optionGroups[0].style], [[], "list"]);
+    });
+
+    test("G2 as many kinds of choice as a book can need", async () => {
+      const groups = ["size", "lines", "pages", "color", "own_1", "own_2", "own_3"].map((key, i) => ({ key, label: `Choice ${i}`, values: [{ value: `${i}a` }, ...(i < 2 ? [{ value: `${i}b` }] : [])] }));
+      const options = (a, b) => Object.fromEntries(groups.map((g, i) => [g.key, `${i}${i === 0 ? a : i === 1 ? b : "a"}`]));
+      const p = await single({ stock: 0, optionGroups: groups, variants: [v(options("a", "a"), 1), v(options("b", "b"), 2)] });
+      assert.deepEqual([p.optionGroups.length, p.stock], [7, 3]);
+    });
+
+    test("G3 the customer must write the name; two names are two lines sharing one stock", async () => {
+      const p = await diary();
+      const [soft, hard] = p.variants;
+      const c = await customer();
+      const add = (variantId, qty, texts) => c.as("POST", "/cart/items", { productId: p.id, variantId, qty, texts });
+      const no = (code, body) => c.refused(code, "POST", "/cart/items", { productId: p.id, ...body });
+      await no("CHOICE_REQUIRED", { variantId: hard.id, qty: 1 });
+      await no("CHOICE_REQUIRED", { variantId: hard.id, qty: 1, texts: { own_9: "  \n " } });
+      await add(hard.id, 1, { own_9: "  Ali\n Khan ", nonsense: "x" });
+      await add(hard.id, 1, { own_9: "Zainab Fatima Begum" });
+      let cart = await add(hard.id, 1, { own_9: "Ali Khan" });
+      assert.deepEqual(cart.items.map((i) => [i.variantLabel, i.qty]), [["Hard · Name to print: Ali Khan", 2], ["Hard · Name to print: Zainab Fatim", 1]]);
+      assert.deepEqual(cart.items[0].texts, [{ key: "own_9", label: "Name to print", value: "Ali Khan" }]);
+      // Four hard ones in all, whoever's name is on them.
+      await no("OUT_OF_STOCK", { variantId: hard.id, qty: 2, texts: { own_9: "Omar" } });
+      await c.refused("OUT_OF_STOCK", "PATCH", `/cart/items/${cart.items[1].id}`, { qty: 3 });
+      cart = await c.as("PATCH", `/cart/items/${cart.items[1].id}`, { qty: 2 });
+      assert.equal(cart.items[1].qty, 2);
+      await add(soft.id, 1, { own_9: "Ali Khan" });
+
+      const { order } = await c.checkout("cod");
+      const saved = await Order.findById(order.id).lean();
+      assert.deepEqual(saved.items.map((i) => [i.variantLabel, i.qty]), [["Hard · Name to print: Ali Khan", 2], ["Hard · Name to print: Zainab Fatim", 2], ["Soft · Name to print: Ali Khan", 1]]);
+      assert.equal((await admin("GET", `/orders/${order.id}`)).items[1].variant, "Hard · Name to print: Zainab Fatim");
+      assert.deepEqual([await stockOf(p.id, "Hard"), await stockOf(p.id)], [0, 5]);
+      // Buying again asks for nothing twice.
+      await admin("PATCH", `/orders/${order.id}/status`, { status: "Cancelled" });
+      const again = await c.as("POST", `/orders/${order.id}/reorder`);
+      assert.deepEqual(again.items.map((i) => [i.texts[0].value, i.qty]), [["Ali Khan", 2], ["Zainab Fatim", 2], ["Ali Khan", 1]]);
+    });
+
+    test("G4 together never more than there is, also when stock went down meanwhile", async () => {
+      const p = await diary();
+      const hard = p.variants[1];
+      const c = await customer();
+      for (const own_9 of ["Ali", "Sara"]) await c.as("POST", "/cart/items", { productId: p.id, variantId: hard.id, qty: 2, texts: { own_9 } });
+      await admin("PATCH", `/inventory/${p.id}/stock`, { stock: 3, variantId: hard.id });
+      await c.refusedCheckout("OUT_OF_STOCK", "cod");
+      assert.equal(await stockOf(p.id, "Hard"), 3);
+    });
+
+    test("G5 paying for one name leaves the other in the cart", async () => {
+      const p = await diary();
+      const c = await customer();
+      const add = (own_9) => c.as("POST", "/cart/items", { productId: p.id, variantId: p.variants[0].id, qty: 1, texts: { own_9 } });
+      await add("Ali");
+      const placed = await c.checkout();
+      await add("Sara");
+      await c.verify(placed, pays(placed.razorpay.orderId));
+      const cart = await c.as("GET", "/cart");
+      assert.deepEqual(cart.items.map((i) => i.texts[0].value), ["Sara"]);
+      assert.equal((await Order.findById(placed.order.id).lean()).items[0].texts[0].value, "Ali");
+    });
+
+    test("G6 a guest's text comes along at sign-in", async () => {
+      const p = await diary();
+      const c = await customer();
+      const line = (own_9, qty) => ({ productId: p.id, variantId: p.variants[1].id, qty, texts: { own_9 } });
+      const merged = await c.as("POST", "/cart/merge", { items: [line("Ali", 3), line("Sara", 3)] });
+      const items = (merged.cart ?? merged).items;
+      assert.deepEqual(items.map((i) => [i.texts[0].value, i.qty]), [["Ali", 3], ["Sara", 1]]);
+    });
+
+    test("G7 designs with pictures: the picture follows, and stands in for a photo", async () => {
+      const design = { key: "own_2", label: "Design", style: "photos", values: [{ value: "Rose", images: [photo("rose")] }, { value: "Car", images: [photo("car")] }] };
+      const p = await single({ stock: 0, images: [], optionGroups: [design], variants: [v({ own_2: "Rose" }, 2), v({ own_2: "Car" }, 2)] });
+      assert.deepEqual([p.images, p.imageUrl], [[photo("rose")], photo("rose")]);
+      const c = await customer();
+      const cart = await c.add(p.id, 1, p.variants[1].id);
+      assert.equal(cart.items[0].thumbnail, photo("car"));
+      const own = await admin("PATCH", `/products/${p.id}`, { images: [photo("both")], optionGroups: [design], variants: p.variants.map((x) => ({ id: x.id, type: "option", options: x.options, stock: x.stock })) });
+      assert.deepEqual(own.images, [photo("both")]);
+      assert.deepEqual(own.variants.map((x) => x.id), p.variants.map((x) => x.id));
+    });
+
+    test("G8 what the shop made up once is offered again, with every value used", async () => {
+      await single({ kind: "book", optionGroups: [{ ...COVER, label: "Binding", values: [{ value: "Spiral" }] }] });
+      await single({ kind: "paper", optionGroups: [{ ...COVER, key: "own_4", label: "binding", values: [{ value: "Stitched" }, { value: "spiral" }] }], variants: [v({ own_4: "Stitched" }, 1), v({ own_4: "spiral" }, 1)] });
+      const own = await admin("GET", "/products/own-choices");
+      const binding = own.filter((x) => x.label.toLowerCase() === "binding");
+      assert.equal(binding.length, 1);
+      assert.deepEqual(binding[0].values.map((x) => x.value.toLowerCase()).sort(), ["spiral", "stitched"]);
+      assert.deepEqual([...binding[0].kinds].sort(), ["book", "paper"]);
+      assert.ok(own.some((x) => x.style === "text" && x.label === "Name to print"));
+      assert.equal(own.some((x) => ["Size", "Colour"].includes(x.label)), false);
+    });
+
+    test("G9 mistakes are refused in plain words", async () => {
+      const bad = async (words, over) => {
+        const r = await refused("VALIDATION_ERROR", "POST", "/v1/admin/products", {
+          token: adminToken,
+          body: { name: "X", brand: "X", category: category.name, slug: `own-bad-${(n += 1)}`, mrp: 200, salePrice: 150, ...over },
+        });
+        assert.match(JSON.stringify(r.body), words);
+      };
+      await bad(/style/i, { optionGroups: [{ ...COVER, style: "wheel" }] });
+      await bad(/there twice/, { textFields: [NAME, { ...NAME, key: "own_8" }] });
+      await bad(/what the customer should write/, { textFields: [{ ...NAME, label: " " }] });
+    });
+  });
+
+  // ════════════════════════════════════════════════════════════════════
+  describe("F. The admin's cash on delivery page", () => {
+    test("F1 opening it right after new cash orders shows them, by order number", async () => {
+      const plain = await single({ stock: 50 });
+      const c = await customer("Zainab");
+      const placed = [];
+      for (let i = 0; i < 3; i += 1) {
+        await c.add(plain.id, 1);
+        placed.push((await c.checkout("cod")).order);
+      }
+      // The page sends both at once, and refreshes while the first are running.
+      const list = () => ok("GET", "/v1/admin/cod/orders?limit=100", { token: adminToken });
+      const [first] = await Promise.all([list(), ok("GET", "/v1/admin/cod/summary", { token: adminToken }), list(), list()]);
+      for (const o of placed) {
+        assert.equal(first.data.filter((r) => r.orderId === o.id).length, 1);
+        assert.equal(first.data.find((r) => r.orderId === o.id).orderNumber, o.orderNumber);
+      }
+      const find = async (q) => (await ok("GET", `/v1/admin/cod/orders?search=${encodeURIComponent(q)}`, { token: adminToken })).data;
+      assert.deepEqual((await find(placed[1].orderNumber)).map((r) => r.orderId), [placed[1].id]);
+      assert.deepEqual(await find("nobody (at all"), []);
+
+      await admin("PATCH", `/cod/${placed[0].id}/confirm-collection`, { amount: placed[0].total });
+      const row = (await find(placed[0].orderNumber))[0];
+      assert.deepEqual([row.collectionStatus, row.collected, Boolean(row.collectedAt)], ["Collected", placed[0].total, true]);
+    });
+
+    test("F3 delivered is not paid: the cash is confirmed from the order, and then there is a bill", async () => {
+      const plain = await single();
+      const c = await customer("Zainab");
+      await c.add(plain.id, 2);
+      const { order } = await c.checkout("cod");
+      await c.add(plain.id, 1);
+      const { order: other } = await c.checkout("cod");
+      const waiting = async () => (await admin("GET", "/cod/summary")).pendingCollection;
+
+      const done = await admin("PATCH", `/orders/${order.id}/status`, { status: "Delivered" });
+      assert.deepEqual([done.invoiceAvailable, done.invoiceUnavailableReason], [false, "PAYMENT_PENDING"]);
+      // Straight from the order, with the cash page never opened for it.
+      const row = await admin("PATCH", `/cod/${order.id}/confirm-collection`, { amount: order.total });
+      assert.deepEqual([row.collectionStatus, row.collected], ["Collected", order.total]);
+      const paid = await admin("GET", `/orders/${order.id}`);
+      assert.deepEqual([paid.paymentStatus, paid.invoiceAvailable], ["paid", true]);
+
+      // Delivered without saying so: still to collect. Cancelled: never will be.
+      const before = await waiting();
+      await admin("PATCH", `/orders/${other.id}/status`, { status: "Delivered" });
+      assert.equal(await waiting(), before);
+      await c.add(plain.id, 1);
+      const { order: off } = await c.checkout("cod");
+      assert.equal(await waiting(), before + off.total);
+      await admin("PATCH", `/orders/${off.id}/status`, { status: "Cancelled" });
+      assert.equal(await waiting(), before);
+      const listed = (await ok("GET", "/v1/admin/cod/orders?limit=100", { token: adminToken })).data;
+      assert.equal(listed.some((r) => r.orderId === off.id), false);
+      assert.equal(listed.find((r) => r.orderId === other.id).collectionStatus, "Pending");
+    });
+
+    test("F2 today's sales are the same on the home page, its chart and the sales report", async () => {
+      const plain = await single();
+      const c = await customer("Zainab");
+      await c.add(plain.id, 1);
+      const { order } = await c.checkout("cod");
+      const read = async () => {
+        const [stats, chart, daily, kpis] = await Promise.all([
+          admin("GET", "/dashboard/stats"), admin("GET", "/dashboard/revenue-chart?period=7D"),
+          admin("GET", "/analytics/daily-revenue?period=7D"), admin("GET", "/analytics/kpis?period=7D"),
+        ]);
+        const sum = (rows, k) => rows.reduce((s, r) => s + r[k], 0);
+        return { today: stats.todayRevenue, chart: chart.at(-1).revenue, report: daily.at(-1).current, before: chart.at(-2).revenue, week: [sum(chart, "revenue"), sum(daily, "current"), kpis.totalRevenue] };
+      };
+      const now = await read();
+      assert.ok(now.today >= order.total);
+      assert.deepEqual([now.chart, now.report], [now.today, now.today]);
+      assert.deepEqual(now.week, [now.week[0], now.week[0], now.week[0]]);
+
+      // One minute before midnight in India it was still yesterday.
+      await Order.collection.updateOne({ _id: order.id }, { $set: { placedAt: new Date(startOfShopDay().getTime() - 60_000) } });
+      const later = await read();
+      assert.deepEqual([later.today, later.chart, later.before], [now.today - order.total, now.today - order.total, now.before + order.total]);
     });
   });
 });

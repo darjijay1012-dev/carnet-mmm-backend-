@@ -8,6 +8,8 @@ const cartItemSchema = new Schema(
     _id: { type: String, default: newCartItemId },
     productId: { type: String, required: true, index: true },
     variantId: { type: String, default: null },
+    // What the customer wrote for it, e.g. the name to print.
+    texts: { type: [new Schema({ key: String, value: String }, { _id: false })], default: undefined },
     qty: { type: Number, required: true, min: 1 },
     addedAt: { type: Date, default: () => new Date() },
   },

@@ -1,21 +1,17 @@
 import Order from "../../order/order.model.js";
 import User from "../../user/user.model.js";
 import Category from "../../category/category.model.js";
+import { DAY_MS, shopDayKey, shopDayLabel, startOfShopDay } from "../../../utils/shopDay.js";
 
 const daysFromPeriod = (period) =>
   period === "90D" ? 90 : period === "7D" ? 7 : 30;
 
 const periodWindow = (period) => {
-  const end = new Date();
-  end.setHours(23, 59, 59, 999);
   const days = daysFromPeriod(period);
-  const start = new Date(end);
-  start.setDate(start.getDate() - days + 1);
-  start.setHours(0, 0, 0, 0);
-  const prevStart = new Date(start);
-  prevStart.setDate(prevStart.getDate() - days);
-  const prevEnd = new Date(start);
-  prevEnd.setMilliseconds(-1);
+  const end = new Date(startOfShopDay().getTime() + DAY_MS - 1);
+  const start = startOfShopDay(days - 1);
+  const prevStart = new Date(start.getTime() - days * DAY_MS);
+  const prevEnd = new Date(start.getTime() - 1);
   return { start, end, prevStart, prevEnd, days };
 };
 
@@ -94,15 +90,11 @@ export const dailyRevenue = async ({ period = "7D", compare = "false" }) => {
 
   const out = [];
   for (let i = 0; i < days; i += 1) {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    const key = d.toISOString().slice(0, 10);
-    const prevD = new Date(prevStart);
-    prevD.setDate(prevStart.getDate() + i);
-    const prevKey = prevD.toISOString().slice(0, 10);
+    const d = new Date(start.getTime() + i * DAY_MS);
+    const prevKey = shopDayKey(new Date(prevStart.getTime() + i * DAY_MS));
     out.push({
-      date: d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
-      current: cur.get(key) ?? 0,
+      date: shopDayLabel(d),
+      current: cur.get(shopDayKey(d)) ?? 0,
       previous: compare === "true" ? (prev.get(prevKey) ?? 0) : undefined,
     });
   }
@@ -206,11 +198,10 @@ export const customerAcquisition = async ({ period = "30D" }) => {
   const map = new Map(rows.map((r) => [r._id, r.n]));
   const out = [];
   for (let i = 0; i < days; i += 1) {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
+    const d = new Date(start.getTime() + i * DAY_MS);
     out.push({
-      date: d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
-      newCustomers: map.get(d.toISOString().slice(0, 10)) ?? 0,
+      date: shopDayLabel(d),
+      newCustomers: map.get(shopDayKey(d)) ?? 0,
       // Per-day returning-customer counts aren't tracked here; the dedicated
       // new-vs-returning endpoint computes that. Keep the field for contract parity.
       returningCustomers: 0,
@@ -253,19 +244,14 @@ export const newVsReturning = async ({ period = "30D" }) => {
  */
 const resolveExportWindow = ({ range, from, to, period } = {}) => {
   if (from && to) {
-    const start = new Date(from);
-    start.setHours(0, 0, 0, 0);
-    const end = new Date(to);
-    end.setHours(23, 59, 59, 999);
+    const start = startOfShopDay(0, new Date(from));
+    const end = new Date(startOfShopDay(0, new Date(to)).getTime() + DAY_MS - 1);
     return { start, end, label: `${from}_to_${to}`, days: null };
   }
   const daysMap = { "7d": 7, "30d": 30, "90d": 90, "7D": 7, "30D": 30, "90D": 90 };
   const days = daysMap[range] ?? daysMap[period] ?? 30;
-  const end = new Date();
-  end.setHours(23, 59, 59, 999);
-  const start = new Date(end);
-  start.setDate(start.getDate() - days + 1);
-  start.setHours(0, 0, 0, 0);
+  const end = new Date(startOfShopDay().getTime() + DAY_MS - 1);
+  const start = startOfShopDay(days - 1);
   return { start, end, label: range ?? period ?? `${days}d`, days };
 };
 
@@ -342,7 +328,7 @@ export const exportCsv = async (query = {}) => {
   const s = summaryRows[0] ?? { revenue: 0, orders: 0, uniqueUsers: [] };
   const aov = s.orders ? Math.round(s.revenue / s.orders) : 0;
 
-  const fmtDate = (d) => d.toISOString().slice(0, 10);
+  const fmtDate = shopDayKey;
   const lines = [];
   lines.push(csvRow(["Carnet MMM — Analytics Export"]));
   lines.push(csvRow(["Range", label, "From", fmtDate(start), "To", fmtDate(end)]));

@@ -5,6 +5,8 @@ export const listSchema = z
     agent: z.string().optional(),
     zone: z.string().optional(),
     status: z.enum(["All", "Pending", "Collected", "Failed"]).optional(),
+    // Order number, customer or town.
+    search: z.string().max(100).optional(),
     date: z.string().optional(),
     page: z.coerce.number().int().positive().optional(),
     limit: z.coerce.number().int().positive().max(100).optional(),

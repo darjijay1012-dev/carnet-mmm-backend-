@@ -18,6 +18,8 @@ const orderItemSchema = new Schema(
     name: { type: String, required: true },
     brand: { type: String, required: true },
     variantLabel: { type: String, default: null },
+    // What the customer wrote for it (also in variantLabel, for reading).
+    texts: { type: [new Schema({ key: String, label: String, value: String }, { _id: false })], default: undefined },
     thumbnail: { type: String, default: null },
     unitPrice: { type: Number, required: true },
     mrp: { type: Number, required: true },

@@ -7,7 +7,7 @@ import Address from "../address/address.model.js";
 import { gstSummarySafe } from "./tax.summary.js";
 import User from "../user/user.model.js";
 import Product from "../product/product.model.js";
-import { resolveLine } from "../product/variants.js";
+import { itemKey, lineKey, resolveLine } from "../product/variants.js";
 import { moveOrderStock } from "../product/stock.js";
 import Cart from "../cart/cart.model.js";
 import { couponContext, hydrateCart, getOrCreateCart, resolveCartCoupon } from "../cart/cart.service.js";
@@ -350,18 +350,27 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
       let subtotal = 0;
       let weightKg = 0;
       const { shipping } = await getStoreSettings();
+      // Several lines can be the same item with another name printed on it:
+      // together they may not be more than there is.
+      const taken = new Map();
 
       for (const it of cartDoc.items) {
         const product = byId[it.productId];
         if (!product) throw ApiError.badRequest("PRODUCT_UNAVAILABLE", `An item is no longer available`);
-        const { variant, unitPrice, mrp, stock, needsColor, photo } = resolveLine(product, it.variantId);
-        if (needsColor) {
+        const { variant, label, unitPrice, mrp, stock, needsChoice, photo, texts } = resolveLine(
+          product,
+          it.variantId,
+          it.texts,
+        );
+        if (needsChoice) {
           throw ApiError.badRequest(
-            "COLOR_UNAVAILABLE",
-            `The colour of ${product.name} in your cart is no longer available. Remove it and choose another colour.`,
+            "CHOICE_UNAVAILABLE",
+            `The ${product.name} in your cart is no longer sold in that size or colour. Remove it and choose another.`,
           );
         }
-        if (it.qty > stock) {
+        const key = lineKey(it.productId, it.variantId);
+        taken.set(key, (taken.get(key) ?? 0) + it.qty);
+        if (taken.get(key) > stock) {
           throw ApiError.badRequest("OUT_OF_STOCK", `Insufficient stock for ${product.name}`);
         }
 
@@ -374,7 +383,8 @@ export const placeOrder = async (userId, { addressId, couponCode, payment }, req
           variantId: variant?._id ?? null,
           name: product.name,
           brand: product.brand,
-          variantLabel: variant?.name ?? null,
+          variantLabel: label,
+          ...(texts.length ? { texts } : {}),
           thumbnail: photo,
           unitPrice,
           mrp,
@@ -619,9 +629,9 @@ export const reorder = async (userId, id) => {
     { new: true, upsert: true },
   );
   for (const it of order.items) {
-    const existing = cart.items.find((i) => i.productId === it.productId && i.variantId === it.variantId);
+    const existing = cart.items.find((i) => itemKey(i) === itemKey(it));
     if (existing) existing.qty += it.qty;
-    else cart.items.push({ productId: it.productId, variantId: it.variantId, qty: it.qty });
+    else cart.items.push({ productId: it.productId, variantId: it.variantId, qty: it.qty, texts: it.texts });
   }
   await cart.save();
   return hydrateCart(cart);

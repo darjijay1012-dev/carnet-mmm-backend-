@@ -72,21 +72,28 @@ const { default: mongoose } = await import("mongoose");
 const { default: Product } = await import("../src/modules/product/product.model.js");
 const { default: Category } = await import("../src/modules/category/category.model.js");
 await mongoose.connect(process.env.MONGO_URI);
+const category = await Category.findOne({ slug: "books-and-diaries" }).lean();
+/** Draws a book in one colour, outside and inside, and keeps the pictures. */
+const photos = async (folder, name, colorHex) => {
+  const images = [];
+  for (const [i, draw] of [front, open].entries()) {
+    const key = `products/${folder}/${name.toLowerCase()}-${i + 1}.png`;
+    const file = path.resolve(here, "..", "tmp", "local-uploads", process.env.S3_BUCKET, key);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, draw(colorHex));
+    images.push(`${process.env.CDN_BASE_URL}/${key}`);
+  }
+  return images;
+};
+
+// As saved before sizes and lines existed: such products are still live.
 const slug = "vision-long-book-colours";
 if (await Product.exists({ slug })) {
   console.log("Demo book in colours: already there.");
 } else {
-  const category = await Category.findOne({ slug: "books-and-diaries" }).lean();
   const variants = [];
   for (const [name, colorHex, stock, salePrice] of [["Red", "#D42B3C", 12, 85], ["Blue", "#2B5CD4", 3, 85], ["Green", "#117A47", 0, 95]]) {
-    const images = [];
-    for (const [i, draw] of [front, open].entries()) {
-      const key = `products/demo-book/${name.toLowerCase()}-${i + 1}.png`;
-      const file = path.resolve(here, "..", "tmp", "local-uploads", process.env.S3_BUCKET, key);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, draw(colorHex));
-      images.push(`${process.env.CDN_BASE_URL}/${key}`);
-    }
+    const images = await photos("demo-book", name, colorHex);
     variants.push({ type: "color", name, colorHex, stock, salePrice, sku: `VLB-${name.toUpperCase()}`, images });
   }
   await Product.create({
@@ -95,5 +102,34 @@ if (await Product.exists({ slug })) {
     images: variants[0].images, thumbnail: variants[0].images[0], variants, salesCount: 50,
   });
   console.log("Demo book in colours: added (red, blue, green sold out).");
+}
+
+// ── A register to choose size, lines and colour of ──────────────────────────
+const register = "vision-register-sizes";
+if (await Product.exists({ slug: register })) {
+  console.log("Demo register in sizes: already there.");
+} else {
+  const group = (key, label, ...values) => ({ key, label, values: values.map((value) => ({ value })) });
+  const red = { value: "Red", hex: "#D42B3C", images: await photos("demo-register", "Red", "#D42B3C") };
+  const blue = { value: "Blue", hex: "#2B5CD4", images: await photos("demo-register", "Blue", "#2B5CD4") };
+  // A5 double line is not made in blue.
+  const variants = [
+    ["A4", "Single line", "Red", 20], ["A4", "Single line", "Blue", 8], ["A4", "Double line", "Red", 12],
+    ["A4", "Double line", "Blue", 0], ["A5", "Single line", "Red", 15], ["A5", "Single line", "Blue", 3],
+    ["A5", "Double line", "Red", 4],
+  ].map(([size, lines, color, stock]) => ({
+    type: "option", name: `${size} · ${lines} · 200 pages · ${color}`, attributes: { size, lines, pages: "200 pages", color }, stock,
+    ...(size === "A4" ? { mrp: 180, salePrice: 135 } : { mrp: 110, salePrice: 85 }),
+  }));
+  await Product.create({
+    slug: register, name: "Vision Register", brand: "Vision", kind: "book", categoryId: category._id, mrp: 110, salePrice: 85,
+    description: "A hard-cover register in two sizes.", weightKg: 0.5, isNew: true, newArrival: true,
+    optionGroups: [
+      group("size", "Size", "A4", "A5"), group("lines", "Lines", "Single line", "Double line"),
+      group("pages", "Pages", "200 pages"), { key: "color", label: "Colour", values: [red, blue] },
+    ],
+    images: red.images, thumbnail: red.images[0], variants, salesCount: 40,
+  });
+  console.log("Demo register in sizes: added (A4 and A5, single and double line, red and blue).");
 }
 await mongoose.disconnect();

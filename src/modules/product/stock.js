@@ -1,11 +1,11 @@
 import mongoose from "mongoose";
 import Product from "./product.model.js";
-import { COLOR } from "./variants.js";
+import { CHOICE_TYPES } from "./variants.js";
 
 /**
  * Put `qty` units of an order line back on the shelf (positive) or take them
- * off it (negative). The one place stock moves for an order, so a colour's
- * stock and its product's total can never drift apart.
+ * off it (negative). The one place stock moves for an order, so the stock of
+ * one size or colour and its product's total can never drift apart.
  *
  * `sold` moves the product's sales count by that much.
  */
@@ -15,13 +15,13 @@ export const moveStock = async ({ productId, variantId = null, qty, sold = 0 }, 
   if (!variantId) {
     return Product.updateOne({ _id: productId }, { $inc: { stock: qty, ...sales } }, opts);
   }
-  // A colour counts towards the product's total as well.
-  const colour = await Product.updateOne(
-    { _id: productId, variants: mongoose.trusted({ $elemMatch: { _id: variantId, type: COLOR } }) },
+  // A choice (size, colour…) counts towards the product's total as well.
+  const choice = await Product.updateOne(
+    { _id: productId, variants: mongoose.trusted({ $elemMatch: { _id: variantId, type: { $in: CHOICE_TYPES } } }) },
     { $inc: { "variants.$.stock": qty, stock: qty, ...sales } },
     opts,
   );
-  if (colour.matchedCount) return colour;
+  if (choice.matchedCount) return choice;
   return Product.updateOne(
     { _id: productId, "variants._id": variantId },
     { $inc: { "variants.$.stock": qty, ...sales } },

@@ -8,6 +8,7 @@ export const list = asyncHandler(async (req, res) => {
 });
 
 export const lowStock = asyncHandler(async (_req, res) => ok(res, await svc.lowStock()));
+export const ownChoices = asyncHandler(async (_req, res) => ok(res, await svc.ownChoices()));
 export const detail = asyncHandler(async (req, res) => ok(res, await svc.getById(req.params.id)));
 export const create = asyncHandler(async (req, res) => created(res, await svc.create(req.body, req)));
 export const update = asyncHandler(async (req, res) => ok(res, await svc.update(req.params.id, req.body, req)));

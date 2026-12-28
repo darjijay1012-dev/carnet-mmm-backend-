@@ -2,27 +2,12 @@ import mongoose from "mongoose";
 import Order from "../../order/order.model.js";
 import Product from "../../product/product.model.js";
 import Category from "../../category/category.model.js";
+import { DAY_MS, shopDayKey, shopDayLabel, startOfShopDay } from "../../../utils/shopDay.js";
 import { ORDER_STATUS_FROM_DB, PAYMENT_METHOD_FROM_DB } from "../admin.mappers.js";
 
-const startOfToday = () => {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
-};
-const startOfYesterday = () => {
-  const d = startOfToday();
-  d.setDate(d.getDate() - 1);
-  return d;
-};
-const startOfNDaysAgo = (n) => {
-  const d = startOfToday();
-  d.setDate(d.getDate() - n);
-  return d;
-};
-
 export const stats = async () => {
-  const today = startOfToday();
-  const yest = startOfYesterday();
+  const today = startOfShopDay();
+  const yest = startOfShopDay(1);
 
   const [todayAgg, yestAgg, pending, lowStock] = await Promise.all([
     Order.aggregate([
@@ -61,6 +46,7 @@ export const stats = async () => {
     trends: {
       orders: `${pct(tCount, yCount)} vs yesterday`,
       revenue: `${tRev - yRev >= 0 ? "+" : "-"}₹${Math.abs(tRev - yRev).toLocaleString("en-IN")} vs yesterday`,
+      revenuePct: `${pct(tRev, yRev)} vs yesterday`,
       deliveries: pending > 0 ? "Needs attention" : "On track",
     },
   };
@@ -68,7 +54,7 @@ export const stats = async () => {
 
 export const revenueChart = async (period = "7D") => {
   const days = period === "90D" ? 90 : period === "30D" ? 30 : 7;
-  const since = startOfNDaysAgo(days - 1);
+  const since = startOfShopDay(days - 1);
   const rows = await Order.aggregate([
     { $match: { placedAt: { $gte: since }, status: { $ne: "cancelled" }, isTest: { $ne: true } } },
     {
@@ -83,13 +69,8 @@ export const revenueChart = async (period = "7D") => {
   const map = new Map(rows.map((r) => [r._id, r.revenue]));
   const out = [];
   for (let i = 0; i < days; i += 1) {
-    const d = new Date(since);
-    d.setDate(since.getDate() + i);
-    const key = d.toISOString().slice(0, 10);
-    out.push({
-      date: d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
-      revenue: map.get(key) ?? 0,
-    });
+    const d = new Date(since.getTime() + i * DAY_MS);
+    out.push({ date: shopDayLabel(d), revenue: map.get(shopDayKey(d)) ?? 0 });
   }
   return out;
 };
@@ -148,7 +129,7 @@ export const recentOrders = async (limit = 8) => {
 
 export const topProducts = async (limit = 6) => {
   const rows = await Order.aggregate([
-    { $match: { status: { $ne: "cancelled" }, isTest: { $ne: true }, placedAt: { $gte: startOfNDaysAgo(7) } } },
+    { $match: { status: { $ne: "cancelled" }, isTest: { $ne: true }, placedAt: { $gte: startOfShopDay(7) } } },
     { $unwind: "$items" },
     {
       $group: {

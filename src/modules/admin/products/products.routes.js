@@ -11,6 +11,7 @@ const router = Router();
 router.use(requireAdmin);
 
 router.get("/low-stock", requirePerms("products:read"), ctl.lowStock);
+router.get("/own-choices", requirePerms("products:read"), ctl.ownChoices);
 router.get("/", requirePerms("products:read"), validate({ query: listProductsSchema }), ctl.list);
 router.post("/", requirePerms("products:write"), validate({ body: createProductSchema }), ctl.create);
 router.post("/import", requirePerms("products:write"), csvUpload.single("file"), ctl.importCsv);

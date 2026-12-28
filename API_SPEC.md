@@ -443,25 +443,54 @@ interface Product {
   imageUrl: string;
   tags: string[];
   slug: string;
-  variants: ProductVariant[];
+  kind: "book" | "pen" | "paper" | "art" | "other" | null;  // which choices the form suggests
+  optionGroups: OptionGroup[];  // what it comes in; max 8 groups of 60 values
+  textFields: TextField[];      // what the customer writes; max 5
+  hasChoices: boolean;          // some group has more than one value
+  variants: ProductVariant[];   // max 250
   lastRestocked: string;        // ISO date
 }
 
+interface OptionGroup {
+  key: string;                  // "size", "lines", "pages", "color", "pack", "point", "shades", or "own_1", "own_2"… for the shop's own
+  label: string;                // "Size"
+  style?: "buttons" | "colors" | "list" | "photos" | null;  // how the customer picks; null = what suits it
+  note?: string;                // explanation for the customer, max 120
+  values: { value: string; hex?: string | null; images?: string[] }[];  // hex for colours; pictures (max 8) for colours and designs
+}
+
+interface TextField {
+  key: string;                  // "own_2"
+  label: string;                // "Name to print"
+  note?: string;
+  required: boolean;
+  max: number;                  // letters, 1 to 100
+}
+
+// `GET /products/own-choices` lists every choice the shop made up before, with all
+// values it was used with, so the form can offer it again:
+// { label, style: OptionGroup["style"] | "text", note, values, required?, max?, kinds }[]
+// `kinds` are the kinds of product (book, pen…) it was used for.
+
 interface ProductVariant {
   id?: string;                  // send back when saving, or it becomes a new variant
-  type: string;                 // "color" = a colour of the product; also "size", "pack"
-  value: string;                // "Red", "A5", "Pack of 10"
+  type: string;                 // "option" = one combination of the choices
+  options?: Record<string, string>;  // { size: "A4", color: "Red" }: one value of every group
+  value: string;                // its name, worked out by the server: "A4 · Red"
   priceOffset: number;
+  mrp?: number | null;          // its own MRP; null = the product's
   salePrice?: number | null;    // its own price; null = the product's
   stock: number;
   sku?: string | null;
-  colorHex?: string | null;     // "#D42B3C"
-  images?: string[];            // this colour's photos (max 8)
+  colorHex?: string | null;     // older type "color" only; now on the group's value
+  images?: string[];            // older type "color" only; now on the group's value
 }
-// A product with "color" variants (`hasColors: true`) cannot mix in other types.
-// Its `stock` is the sum of its colours and its `images` are the first colour's:
-// both are worked out by the server and ignored when sent. Inventory
-// `PATCH /inventory/:id/stock` and `/adjust` need `variantId` for such a product.
+// A group with one value is a fact ("Single line"); with more, a choice. Leave out
+// the combinations that are not sold. The product's `stock` (the sum), `mrp` and
+// `salePrice` (the cheapest) and `images` (the first colour's) are worked out by the
+// server and ignored when sent. Older products with type "color" variants still work.
+// Inventory: `PATCH /inventory/:id/stock` and `/adjust` need `variantId` for a product
+// with choices; its row lists them in `choices`.
 ```
 
 ### 6.2 List Products

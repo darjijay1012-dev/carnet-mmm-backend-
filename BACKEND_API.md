@@ -434,9 +434,17 @@ Query: `category=school&subcategory=notebooks&q=spiral&minPrice=0&maxPrice=500&b
       "badges": ["29% OFF", "NEW"],
       "isNew": false,
       "isOutOfStock": false,
+      "optionGroups": [
+        { "key": "size", "label": "Size", "style": "buttons", "note": "", "values": [{ "value": "A4", "hex": null, "images": [] }, { "value": "A5", "hex": null, "images": [] }] },
+        { "key": "lines", "label": "Lines", "style": "list", "note": "", "values": [{ "value": "Single line", "hex": null, "images": [] }] },
+        { "key": "color", "label": "Colour", "style": "colors", "note": "", "values": [
+          { "value": "Red", "hex": "#D42B3C", "images": ["https://cdn.carnet.app/p/01HEX/red.jpg"] },
+          { "value": "Blue", "hex": "#2B5CD4", "images": ["https://cdn.carnet.app/p/01HEX/blue.jpg"] }
+        ] }
+      ],
       "variants": [
-        { "id": "v_1", "name": "Red", "type": "color", "colorHex": "#D42B3C", "images": ["https://cdn.carnet.app/p/01HEX/red.jpg"], "salePrice": 85, "mrp": null, "stock": 12 },
-        { "id": "v_2", "name": "Blue", "type": "color", "colorHex": "#2B5CD4", "images": ["https://cdn.carnet.app/p/01HEX/blue.jpg"], "salePrice": 85, "mrp": null, "stock": 8 }
+        { "id": "v_1", "name": "A4 · Single line · Red", "type": "option", "options": { "size": "A4", "lines": "Single line", "color": "Red" }, "salePrice": 135, "mrp": 180, "stock": 12 },
+        { "id": "v_2", "name": "A5 · Single line · Blue", "type": "option", "options": { "size": "A5", "lines": "Single line", "color": "Blue" }, "salePrice": 85, "mrp": 120, "stock": 8 }
       ],
       "tags": ["best-seller", "back-to-school"]
     }
@@ -449,6 +457,14 @@ Query: `category=school&subcategory=notebooks&q=spiral&minPrice=0&maxPrice=500&b
   }
 }
 ```
+
+**Size, lines, colour and other choices.** `optionGroups` lists what the product comes in. A group with one value is a fact about it ("Single line"); a group with more is something the customer chooses. Each combination the shop sells is one entry in `variants`, with `options` giving its value in every group, and with its own price, MRP and stock. A combination that is not listed is not sold. Photos belong to the colour, or to the design in a group with `style: "photos"`. The product's own `mrp`/`salePrice` are the cheapest variant's and its `stock` is the sum. When no group has more than one value there are no variants, and the product is bought directly.
+
+The shop can make up its own groups (`key` starts with `own`). `style` says how the customer picks: `buttons`, `colors` (dots, `hex`), `list` (a dropdown) or `photos`. `note` is the shop's explanation, shown under the label.
+
+`textFields` is what the customer writes themselves, e.g. `[{ "key": "own_2", "label": "Name to print", "note": "", "required": true, "max": 20 }]`. It has no stock or price of its own. Send it as `texts` when adding to the cart (7.2).
+
+Products saved with colours only (before sizes and lines existed) are described in the same way: one `color` group, and variants with `options: { "color": "Red" }`.
 
 ### 5.2 Featured collections (home rails)
 
@@ -566,8 +582,12 @@ Used by: `CartScreen`, `ProductDetailScreen` (Add to Cart sheet), `HomeScreen` (
 `POST /cart/items` · **JWT**
 
 ```json
-{ "productId": "p_01HEX...", "variantId": "v_1", "qty": 2 }
+{ "productId": "p_01HEX...", "variantId": "v_1", "qty": 2, "texts": { "own_2": "Ali Khan" } }
 ```
+
+`texts` is only for a product with `textFields`. Lines with different texts stay apart but share one stock. The cart and the order return them as `texts: [{ key, label, value }]`, and they are also part of `variantLabel` ("A4 · Hard cover · Name to print: Ali Khan"). `POST /cart/merge` takes `texts` per item too.
+
+Error `CHOICE_REQUIRED` (400): the product comes in sizes, colours… and `variantId` is missing, or a required text is.
 
 ### 7.3 Update qty
 
@@ -705,7 +725,7 @@ COD: the order is created at once with status `placed` and the cart is emptied.
 
 Online: **no order is created yet.** The server opens a Razorpay order, sets the stock aside and keeps the priced order in the `checkouts` collection. The response describes that future order (its `id` and `orderNumber` do not change). The order document is created when the payment is confirmed (`/payments/verify`, the `payment.captured` webhook, or the reconciliation jobs), and only then are the paid items taken out of the cart and the coupon used up. A payment not completed within 30 minutes is given up and its stock returned.
 
-Errors: `ALREADY_PAID` (409) when an earlier payment by this customer turns out to have succeeded; `COLOR_UNAVAILABLE` (400) when a colour in the cart has been removed from the shop.
+Errors: `ALREADY_PAID` (409) when an earlier payment by this customer turns out to have succeeded; `CHOICE_UNAVAILABLE` (400) when the size, colour… in the cart is no longer sold.
 
 ```json
 {

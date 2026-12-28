@@ -5,7 +5,7 @@ import ApiError from "../../../utils/ApiError.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import { PRODUCT_STATUS } from "../admin.mappers.js";
 import { writeAudit } from "../models/auditLog.model.js";
-import { hasColors } from "../../product/variants.js";
+import { COLOR, OPTION, choiceName, hasChoices, optionGroupsOf, optionsOf, textFieldsOf } from "../../product/variants.js";
 
 const lowStockThresholdOf = (p) => p.lowStockThreshold ?? 5;
 
@@ -32,13 +32,21 @@ const toAdminProduct = (p, categoryName, subcategoryName) => ({
   images: p.images ?? [],
   tags: p.tags ?? [],
   slug: p.slug,
-  hasColors: hasColors(p),
+  kind: p.kind ?? null,
+  optionGroups: optionGroupsOf(p),
+  textFields: textFieldsOf(p),
+  hasChoices: hasChoices(p),
+  // Colours and nothing else, saved the first way: all an admin panel not yet
+  // updated can edit.
+  hasColors: (p.variants ?? []).some((v) => v.type === COLOR),
   variants: (p.variants ?? []).map((v) => ({
     id: v._id,
     type: v.type ?? "variant",
     value: v.name,
+    options: optionsOf(v),
     priceOffset: (v.salePrice ?? p.salePrice) - p.salePrice,
     salePrice: v.salePrice ?? p.salePrice,
+    mrp: v.mrp ?? p.mrp,
     stock: v.stock ?? 0,
     sku: v.sku ?? null,
     colorHex: v.colorHex ?? null,
@@ -108,42 +116,89 @@ export const getById = async (id) => {
   return admin;
 };
 
+const badChoices = (message, field = "variants") => ApiError.badRequest("VALIDATION_ERROR", message, { field });
+
+/**
+ * Every "option" variant must name exactly one value of every group, and no
+ * two may be the same combination. Anything else would be something in the shop
+ * that the customer cannot pick, or two prices for one thing.
+ */
+const assertChoicesAddUp = (groups, variants) => {
+  const options = variants.filter((v) => v.type === OPTION);
+  const toChoose = groups.filter((g) => g.values.length > 1);
+  if (!options.length) {
+    if (toChoose.length && !variants.length) {
+      throw badChoices(`Enter the stock for each ${toChoose[0].label.toLowerCase()}`);
+    }
+    return;
+  }
+  const seen = new Set();
+  for (const v of options) {
+    const name = choiceName(groups, v.options) || "This one";
+    if (Object.keys(v.options).length !== groups.length) throw badChoices(`${name} doesn't match the choices`);
+    for (const g of groups) {
+      if (!g.values.some((x) => x.value === v.options[g.key])) throw badChoices(`${name}: choose its ${g.label.toLowerCase()}`);
+    }
+    if (seen.has(name)) throw badChoices(`${name} is there twice`);
+    seen.add(name);
+  }
+  for (const g of groups) {
+    const unused = g.values.find((x) => !options.some((v) => v.options[g.key] === x.value));
+    if (unused) throw badChoices(`Enter the stock for ${unused.value}, or take it off`);
+  }
+};
+
 /**
  * Variants as stored. One that already exists keeps its `_id` (matched by id,
  * else by name), because carts and past orders refer to it: replacing the ids
- * on every save would empty the colour out of every cart it is in.
+ * on every save would empty the chosen size or colour out of every cart.
  */
-const buildVariants = (input, basePrice, existing = []) => {
+const buildVariants = (input, basePrice, groups = [], existing = []) => {
+  const nameOf = (v) => (v.type === OPTION ? choiceName(groups, v.options) : v.value);
   const byId = new Map(existing.map((v) => [v._id, v]));
   const taken = new Set(input.map((v) => v.id).filter((id) => byId.has(id)));
   return input.map((v) => {
+    const name = nameOf(v);
     let before = byId.get(v.id);
     if (!before) {
-      before = existing.find((e) => !taken.has(e._id) && e.name.toLowerCase() === v.value.toLowerCase());
+      before = existing.find((e) => !taken.has(e._id) && e.name.toLowerCase() === name.toLowerCase());
       if (before) taken.add(before._id);
     }
     return {
       ...(before ? { _id: before._id } : {}),
       type: v.type,
-      name: v.value,
-      sku: v.sku || null,
+      name,
+      // Not something the form shows, so not something saving it may clear.
+      sku: v.sku === undefined ? (before?.sku ?? null) : v.sku || null,
       salePrice: Math.max(0, v.salePrice ?? basePrice + (v.priceOffset ?? 0)),
-      mrp: before?.mrp ?? null,
+      mrp: v.mrp === undefined ? (before?.mrp ?? null) : v.mrp,
       stock: v.stock ?? 0,
-      colorHex: v.colorHex ?? null,
-      images: v.images ?? [],
-      attributes: before?.attributes ?? {},
+      ...(v.type === OPTION
+        ? { colorHex: null, images: [], attributes: v.options }
+        : { colorHex: v.colorHex ?? null, images: v.images ?? [], attributes: before?.attributes ?? {} }),
     };
   });
 };
 
 /**
- * The photos a product in colours is listed with: those of its first colour
- * that has any. Null when it has no colours, or none of them has a photo yet.
+ * What follows from the choices, worked out here so it can never disagree with
+ * them. Returns only the fields it decides:
+ *  - photos: a product in several colours is listed with its first colour's,
+ *    and one with no photo of its own with that of its first design;
+ *  - price: one with several prices is listed (sorted, filtered) at its lowest.
  */
-const coverPhotos = (variants) => {
-  if (!hasColors({ variants })) return null;
-  return variants.find((v) => v.images.length)?.images ?? null;
+const fromChoices = (groups, variants, ownPhotos = []) => {
+  const firstPhotos = (list) => list.flatMap((g) => g.values).find((v) => v.images?.length)?.images;
+  const design = ownPhotos?.length ? null : firstPhotos(groups);
+  if (!hasChoices({ variants })) return design ? { images: design, thumbnail: design[0] } : {};
+  const photos =
+    firstPhotos(groups.filter((g) => g.key === "color")) ?? variants.find((v) => v.images.length)?.images ?? design;
+  const options = variants.filter((v) => v.type === OPTION);
+  const cheapest = options.length ? options.reduce((a, b) => (b.salePrice < a.salePrice ? b : a)) : null;
+  return {
+    ...(photos?.length ? { images: photos, thumbnail: photos[0] } : {}),
+    ...(cheapest ? { salePrice: cheapest.salePrice, ...(cheapest.mrp ? { mrp: cheapest.mrp } : {}) } : {}),
+  };
 };
 
 const buildProductFromBody = async (body) => {
@@ -158,8 +213,10 @@ const buildProductFromBody = async (body) => {
     );
     subId = sub?._id ?? null;
   }
-  const variants = buildVariants(body.variants ?? [], body.salePrice);
-  const images = coverPhotos(variants) ?? body.images ?? (body.imageUrl ? [body.imageUrl] : []);
+  const optionGroups = body.optionGroups ?? [];
+  assertChoicesAddUp(optionGroups, body.variants ?? []);
+  const variants = buildVariants(body.variants ?? [], body.salePrice, optionGroups);
+  const images = body.images ?? (body.imageUrl ? [body.imageUrl] : []);
   return {
     name: body.name,
     brand: body.brand,
@@ -180,10 +237,14 @@ const buildProductFromBody = async (body) => {
     bestSeller: body.bestSeller ?? false,
     newArrival: body.newArrival ?? false,
     isNew: body.newArrival ?? false,
-    thumbnail: hasColors({ variants }) ? (images[0] ?? null) : (body.imageUrl ?? images[0] ?? null),
+    thumbnail: body.imageUrl ?? images[0] ?? null,
     images,
     tags: body.tags ?? [],
+    kind: body.kind ?? null,
+    optionGroups,
+    textFields: body.textFields ?? [],
     variants,
+    ...fromChoices(optionGroups, variants, images),
   };
 };
 
@@ -241,15 +302,21 @@ export const update = async (id, body, req) => {
     );
     patch.subcategoryId = sub?._id ?? null;
   }
-  if (body.variants !== undefined) {
-    patch.variants = buildVariants(
-      body.variants,
-      patch.salePrice ?? existing.salePrice,
-      existing.toObject().variants ?? [],
-    );
-    if (hasColors(patch)) {
-      patch.images = coverPhotos(patch.variants) ?? body.images ?? [];
-      patch.thumbnail = patch.images[0] ?? null;
+  if (body.kind !== undefined) patch.kind = body.kind;
+  if (body.textFields !== undefined) patch.textFields = body.textFields;
+  if (body.variants !== undefined || body.optionGroups !== undefined) {
+    const before = existing.toObject();
+    // Colours saved the older way describe themselves; they have no groups.
+    const groups =
+      body.optionGroups ?? (body.variants?.some((v) => v.type === COLOR) ? [] : (before.optionGroups ?? []));
+    patch.optionGroups = groups;
+    if (body.variants !== undefined) {
+      assertChoicesAddUp(groups, body.variants);
+      patch.variants = buildVariants(body.variants, patch.salePrice ?? existing.salePrice, groups, before.variants ?? []);
+      if (hasChoices(patch) && body.images !== undefined) patch.thumbnail = body.images[0] ?? null;
+      Object.assign(patch, fromChoices(groups, patch.variants, body.images ?? before.images));
+    } else if (hasChoices(before)) {
+      throw badChoices("Send the sizes and colours together with their stock");
     }
   } else if (patch.salePrice !== undefined && existing.variants.length) {
     // Only the product's price changed: each variant keeps its difference.
@@ -263,6 +330,43 @@ export const update = async (id, body, req) => {
   await existing.save();
   await writeAudit({ req, action: "product.update", resource: "product", resourceId: id, after: patch });
   return getById(id);
+};
+
+/**
+ * The kinds of choice the shop made up itself, latest first, so one that was
+ * set up for one product is a tap away for the next. Each comes with every
+ * value it was ever used with, and the kinds of item (book, pen…) it was for.
+ */
+export const ownChoices = async () => {
+  const docs = await Product.find({
+    $or: [{ "optionGroups.key": /^own/ }, { "textFields.0": mongoose.trusted({ $exists: true }) }],
+  })
+    .sort({ updatedAt: -1 })
+    .limit(300)
+    .select("optionGroups textFields kind")
+    .lean();
+  const found = new Map();
+  const add = (id, make, kind) => {
+    const known = found.get(id) ?? { ...make(), kinds: [] };
+    if (kind && !known.kinds.includes(kind)) known.kinds.push(kind);
+    found.set(id, known);
+    return known;
+  };
+  for (const d of docs) {
+    for (const g of (d.optionGroups ?? []).filter((x) => x.key.startsWith("own"))) {
+      const make = () => ({ label: g.label, style: g.style ?? "buttons", note: g.note ?? "", values: [] });
+      const known = add(`pick|${g.label.toLowerCase()}`, make, d.kind);
+      for (const v of g.values) {
+        if (known.values.length < 60 && !known.values.some((x) => x.value.toLowerCase() === v.value.toLowerCase())) {
+          known.values.push({ value: v.value, hex: v.hex ?? null, images: v.images ?? [] });
+        }
+      }
+    }
+    for (const f of textFieldsOf(d)) {
+      add(`text|${f.label.toLowerCase()}`, () => ({ label: f.label, style: "text", note: f.note, required: f.required, max: f.max, values: [] }), d.kind);
+    }
+  }
+  return [...found.values()].slice(0, 30);
 };
 
 export const remove = async (id, req) => {

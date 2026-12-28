@@ -34,8 +34,8 @@ let lastOrderCheck = new Date();
 /** Deliver admin-composed pushes whose scheduled time has arrived. */
 export const scheduledPushDispatch = {
   key: "scheduled-push-dispatch",
-  title: "Dispatch scheduled pushes",
-  description: "Delivers admin-composed notifications at their scheduled time.",
+  title: "Messages you planned for later",
+  description: "Sends the messages you wrote, at the time you chose.",
   schedule: "* * * * *",
   category: "operations",
   defaultEnabled: true,
@@ -48,8 +48,8 @@ export const scheduledPushDispatch = {
 /** Raise an admin bell alert for each newly placed order. */
 export const newOrderAlerts = {
   key: "new-order-alerts",
-  title: "New order alerts",
-  description: "Raises an admin notification for every newly placed order.",
+  title: "New order",
+  description: "Rings the bell here in the admin for every new order.",
   schedule: "* * * * *",
   category: "operations",
   defaultEnabled: true,
@@ -83,9 +83,9 @@ export const newOrderAlerts = {
 /** Pull Shiprocket tracking into order status (Settings → Shipping). */
 export const shiprocketTrackingSync = {
   key: "shiprocket-tracking-sync",
-  title: "Shiprocket tracking sync",
+  title: "Where are the parcels?",
   description:
-    "Moves orders to Shipped / Out for Delivery / Delivered, and returns to Picked Up / Item Received, from Shiprocket tracking and notifies the customer.",
+    "Asks Shiprocket every half hour, changes the order to sent or delivered, and tells the customer.",
   schedule: "*/30 * * * *",
   category: "operations",
   defaultEnabled: true,
@@ -106,8 +106,8 @@ export const shiprocketTrackingSync = {
 /** Settle Razorpay refunds whose webhook never arrived. */
 export const refundStatusSync = {
   key: "refund-status-sync",
-  title: "Refund status sync",
-  description: "Checks pending Razorpay refunds and marks returns Refunded (or flags failures) when the webhook was missed.",
+  title: "Did the refund arrive?",
+  description: "Checks with the bank and tells you if a refund did not go through.",
   schedule: "*/20 * * * *",
   category: "operations",
   defaultEnabled: true,
@@ -120,8 +120,8 @@ export const refundStatusSync = {
 /** Flag products at or below their low-stock threshold. */
 export const lowStockScan = {
   key: "low-stock-scan",
-  title: "Low stock scan",
-  description: "Alerts the admin when a product hits its low-stock threshold.",
+  title: "Stock is running low",
+  description: "Tells you when an item is nearly sold out.",
   schedule: "*/15 * * * *",
   category: "operations",
   defaultEnabled: true,
@@ -180,8 +180,8 @@ export const lowStockScan = {
  */
 export const expireStalePayments = {
   key: "expire-stale-payments",
-  title: "Expire stale payments",
-  description: "Gives up online payments not completed within 30 minutes and puts their items back in stock.",
+  title: "Payments that were not finished",
+  description: "After 30 minutes the items go back in stock.",
   schedule: "*/10 * * * *",
   category: "maintenance",
   defaultEnabled: true,
@@ -257,8 +257,8 @@ export const expireStalePayments = {
  */
 export const pushTokenCleanup = {
   key: "push-token-cleanup",
-  title: "Push token cleanup",
-  description: "Removes device tokens that FCM reported as unregistered or invalid.",
+  title: "Forget old phones",
+  description: "Removes phones that no longer have the app.",
   schedule: "0 3 * * 0",
   category: "maintenance",
   defaultEnabled: true,
@@ -280,8 +280,8 @@ export const pushTokenCleanup = {
 /** Email the store owner a summary of the day's trading. */
 export const dailySalesDigest = {
   key: "daily-sales-digest",
-  title: "Daily sales digest email",
-  description: "Emails the day's order and revenue totals to the store email address.",
+  title: "Your day in one email",
+  description: "How many orders and how much money, sent to the shop's email.",
   schedule: "30 21 * * *",
   category: "operations",
   defaultEnabled: true,
@@ -343,9 +343,9 @@ export const dailySalesDigest = {
  */
 export const paymentRefundRecheck = {
   key: "payment-refund-recheck",
-  title: "Hourly payment & refund re-check",
+  title: "Check payments and refunds again",
   description:
-    "Re-checks every pending Razorpay refund and fills in bank references, and places the order for any online payment Razorpay captured but the app never confirmed. Never cancels.",
+    "Makes sure no paid order is missed and every refund went through. It never cancels anything.",
   schedule: "0 * * * *",
   category: "operations",
   defaultEnabled: true,

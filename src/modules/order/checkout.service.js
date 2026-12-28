@@ -5,6 +5,7 @@ import { newOrderNumber } from "../../utils/ids.js";
 import Cart from "../cart/cart.model.js";
 import { recordCouponUsage } from "../coupon/coupon.service.js";
 import { countSales, moveOrderStock } from "../product/stock.js";
+import { itemKey, lineKey } from "../product/variants.js";
 import Order from "./order.model.js";
 import Checkout from "./checkout.model.js";
 
@@ -17,8 +18,6 @@ import Checkout from "./checkout.model.js";
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Longer than any late bank confirmation; short enough to stay small.
 const KEEP_MS = 30 * DAY_MS;
-
-export const lineKey = (productId, variantId) => `${productId}|${variantId ?? ""}`;
 
 /**
  * Save an unpaid checkout and set its stock aside. `draft` is the validated,
@@ -98,7 +97,7 @@ const takeOutOfCart = async (order, session) => {
   const cart = await Cart.findOne({ userId: order.userId }).session(session);
   if (!cart) return;
   for (const item of order.items) {
-    const line = cart.items.find((i) => lineKey(i.productId, i.variantId) === lineKey(item.productId, item.variantId));
+    const line = cart.items.find((i) => itemKey(i) === itemKey(item));
     if (!line) continue;
     if (line.qty > item.qty) line.qty -= item.qty;
     else cart.items.pull(line._id);

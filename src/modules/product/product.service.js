@@ -12,6 +12,7 @@ const trusted = (op) => mongoose.trusted(op);
 import Product from "./product.model.js";
 import Category from "../category/category.model.js";
 import { buyableFilter, getTestProductCards, isTester } from "../testMode/testMode.service.js";
+import { optionGroupsOf, optionsOf, textFieldsOf } from "./variants.js";
 
 const toCard = (p) => ({
   id: p._id,
@@ -33,11 +34,15 @@ const toCard = (p) => ({
   isOutOfStock: (p.stock ?? 0) <= 0,
   // Per unit; null = store default. The guest cart estimates delivery from it.
   weightKg: p.weightKg ?? null,
+  // What there is to choose (size, lines, colour…), or to know when a group
+  // has a single value. App versions before this show the variants' names.
+  optionGroups: optionGroupsOf(p),
+  textFields: textFieldsOf(p),
   variants: (p.variants ?? []).map((v) => ({
     id: v._id,
     name: v.name,
-    // "color" → the app shows a swatch and switches to this colour's photos.
     type: v.type ?? null,
+    options: optionsOf(v),
     colorHex: v.colorHex ?? null,
     images: v.images ?? [],
     salePrice: v.salePrice,

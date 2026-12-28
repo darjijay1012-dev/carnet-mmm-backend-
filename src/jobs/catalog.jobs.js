@@ -27,8 +27,8 @@ const broadcastAudience = async (extraFilter = {}) =>
  */
 export const wishlistPriceDrop = {
   key: "wishlist-price-drop",
-  title: "Wishlist price drop",
-  description: "Alerts a customer when a product on their wishlist gets cheaper.",
+  title: "Cheaper now: item they liked",
+  description: "Tells customers when something they saved with a heart costs less.",
   schedule: "30 10 * * *",
   category: "offers",
   defaultEnabled: true,
@@ -93,7 +93,7 @@ export const wishlistPriceDrop = {
 export const backInStock = {
   key: "back-in-stock",
   title: "Back in stock",
-  description: "Tells customers when a wishlisted, out-of-stock product is available again.",
+  description: "Tells customers when something they saved, and that was sold out, is here again.",
   schedule: "0 */6 * * *",
   category: "offers",
   defaultEnabled: true,
@@ -142,8 +142,8 @@ export const backInStock = {
  */
 export const newArrivalsDigest = {
   key: "new-arrivals-digest",
-  title: "New arrivals digest",
-  description: "Daily summary of products added in the last 24 hours.",
+  title: "New products",
+  description: "Tells customers what you added in the last day. Nothing is sent when there is nothing new.",
   schedule: "0 11 * * *",
   category: "offers",
   defaultEnabled: true,
@@ -180,8 +180,8 @@ export const newArrivalsDigest = {
 /** Weekly roundup of the deepest discounts. */
 export const weeklyDealsDigest = {
   key: "weekly-deals-digest",
-  title: "Weekly deals digest",
-  description: "Friday roundup of the five biggest discounts in the catalogue.",
+  title: "Best offers of the week",
+  description: "The five biggest discounts in your shop, once a week.",
   schedule: "0 11 * * 5",
   category: "offers",
   defaultEnabled: true,

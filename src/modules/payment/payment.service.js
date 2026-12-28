@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import ApiError from "../../utils/ApiError.js";
 import Order, { Refund } from "../order/order.model.js";
 import Checkout from "../order/checkout.model.js";
+import { itemKey } from "../product/variants.js";
 import { checkoutAsOrder, completeCheckout, findUnpaidOrder, releaseCheckout } from "../order/checkout.service.js";
 import Cart from "../cart/cart.model.js";
 import { moveOrderStock } from "../product/stock.js";
@@ -251,9 +252,9 @@ const restoreCart = async (order) => {
     { new: true, upsert: true },
   );
   for (const it of order.items ?? []) {
-    const existing = cart.items.find((i) => i.productId === it.productId && i.variantId === (it.variantId ?? null));
+    const existing = cart.items.find((i) => itemKey(i) === itemKey(it));
     if (existing) existing.qty = Math.max(existing.qty, it.qty);
-    else cart.items.push({ productId: it.productId, variantId: it.variantId ?? null, qty: it.qty });
+    else cart.items.push({ productId: it.productId, variantId: it.variantId ?? null, qty: it.qty, texts: it.texts });
   }
   // Re-validated on the next cart read, and dropped with a notice if it no
   // longer applies.

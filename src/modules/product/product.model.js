@@ -1,24 +1,25 @@
 import mongoose from "mongoose";
 import { newProductId, newVariantId } from "../../utils/ids.js";
-import { colorStock, hasColors } from "./variants.js";
+import { choiceStock, hasChoices } from "./variants.js";
 
 const { Schema } = mongoose;
 
 const variantSchema = new Schema(
   {
     _id: { type: String, default: newVariantId },
-    // "color" = one of the product's colours (see variants.js). Null on
-    // variants saved before colours existed.
+    // "option" = one combination of the product's choices, "color" = the older
+    // colours-only kind (see variants.js). Null on variants from before both.
     type: { type: String, default: null },
     name: { type: String, required: true },
     sku: { type: String, default: null },
     salePrice: { type: Number, required: true, min: 0 },
     mrp: { type: Number, default: null, min: 0 },
     stock: { type: Number, default: 0, min: 0 },
-    // Swatch shown in the app, "#RRGGBB".
+    // Only on "color" variants; "option" ones have these on the colour itself,
+    // in the product's optionGroups. Swatch is "#RRGGBB".
     colorHex: { type: String, default: null },
-    // This colour's own photos, first one is its thumbnail.
     images: { type: [String], default: [] },
+    // Which combination this is: { size: "A4", color: "Red" }.
     attributes: { type: Schema.Types.Mixed, default: {} },
   },
   { _id: true, versionKey: false },
@@ -28,6 +29,32 @@ const specSchema = new Schema(
   {
     key: { type: String, required: true },
     value: { type: String, required: true },
+  },
+  { _id: false },
+);
+
+const optionGroupSchema = new Schema(
+  {
+    key: { type: String, required: true },
+    label: { type: String, required: true },
+    // How the customer picks: buttons, colors, list (dropdown), photos.
+    style: { type: String, default: null },
+    // A line of explanation under the heading.
+    note: { type: String, default: "" },
+    values: {
+      type: [
+        new Schema(
+          {
+            value: { type: String, required: true },
+            // The swatch, and the photos of it in that colour or design.
+            hex: { type: String, default: null },
+            images: { type: [String], default: [] },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
   },
   { _id: false },
 );
@@ -93,6 +120,27 @@ const productSchema = new Schema(
     specifications: { type: [specSchema], default: [] },
     features: { type: [String], default: [] },
 
+    // What kind of thing it is (book, pen, paper…): only decides which choices
+    // the admin form offers.
+    kind: { type: String, default: null },
+    // Sizes, lines, colours… (see variants.js).
+    optionGroups: { type: [optionGroupSchema], default: [] },
+    // What the customer writes themselves, e.g. a name to print on a diary.
+    textFields: {
+      type: [
+        new Schema(
+          {
+            key: { type: String, required: true },
+            label: { type: String, required: true },
+            note: { type: String, default: "" },
+            required: { type: Boolean, default: true },
+            max: { type: Number, default: 30 },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     variants: { type: [variantSchema], default: [] },
     relatedProductIds: { type: [String], default: [] },
 
@@ -114,10 +162,10 @@ const productSchema = new Schema(
   },
 );
 
-// A product in colours has exactly as much stock as its colours put together,
+// A product with choices has exactly as much stock as they have put together,
 // however it is saved (admin form, inventory page, duplicate, scripts).
-productSchema.pre("validate", function keepColorStockInStep() {
-  if (hasColors(this)) this.stock = colorStock(this);
+productSchema.pre("validate", function keepChoiceStockInStep() {
+  if (hasChoices(this)) this.stock = choiceStock(this);
 });
 
 productSchema.index({ name: "text", brand: "text", tags: "text" });

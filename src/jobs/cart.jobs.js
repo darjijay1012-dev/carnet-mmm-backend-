@@ -22,8 +22,8 @@ const SCAN_LIMIT = 500;
  */
 export const abandonedCart = {
   key: "abandoned-cart",
-  title: "Abandoned cart reminder",
-  description: "Reminds customers about a cart left untouched for 4+ hours.",
+  title: "Forgot something in the cart",
+  description: "Reminds customers who left items in their cart for 4 hours or more.",
   schedule: "0 */4 * * *",
   category: "offers",
   defaultEnabled: true,
@@ -75,8 +75,8 @@ export const abandonedCart = {
  */
 export const cartPriceDrop = {
   key: "cart-price-drop",
-  title: "Price drop in cart",
-  description: "Alerts customers when a product sitting in their cart gets cheaper.",
+  title: "Cheaper now: item in the cart",
+  description: "Tells customers when something in their cart costs less.",
   schedule: "0 15 * * *",
   category: "offers",
   defaultEnabled: true,

@@ -5,7 +5,19 @@ import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import InventoryMovement from "../models/inventoryMovement.model.js";
 import { writeAudit } from "../models/auditLog.model.js";
 import { toAdminProduct as serviceToAdminProduct } from "../products/products.service.js";
-import { COLOR, hasColors, isColor } from "../../product/variants.js";
+import { CHOICE_TYPES, hasChoices, isChoice, optionGroupsOf, optionsOf } from "../../product/variants.js";
+
+/** The sizes, colours… whose stock is kept separately, one per combination. */
+const choiceRows = (p) => {
+  const colors = optionGroupsOf(p).find((g) => g.key === "color")?.values ?? [];
+  return (p.variants ?? []).filter(isChoice).map((v) => ({
+    id: v._id,
+    name: v.name,
+    colorHex: colors.find((c) => c.value === optionsOf(v).color)?.hex ?? null,
+    sku: v.sku ?? null,
+    stock: v.stock ?? 0,
+  }));
+};
 
 // `productId` is the row key + the id used for stock-edit PATCHes (InventoryRow
 // contract); `category` must be the name, not the raw id.
@@ -31,33 +43,29 @@ const toRow = (p, categoryName) => ({
   status: statusOf(p),
   lastRestocked: p.lastRestockedAt ?? p.updatedAt,
   salesCount: p.salesCount ?? 0,
-  // Stock is kept per colour; `stock` above is their total.
-  colors: (p.variants ?? []).filter(isColor).map((v) => ({
-    id: v._id,
-    name: v.name,
-    colorHex: v.colorHex ?? null,
-    sku: v.sku ?? null,
-    stock: v.stock ?? 0,
-  })),
+  // Stock is kept per combination; `stock` above is their total.
+  choices: choiceRows(p),
+  // The same under its first name, for an admin panel not yet updated.
+  colors: choiceRows(p),
 });
 
 /**
  * The thing whose stock is being changed: the product itself, or one of its
- * colours. The product's total follows its colours (product.model.js), so
+ * sizes / colours. The product's total follows those (product.model.js), so
  * setting the total directly on such a product would be silently undone.
  */
 const stockTarget = (product, variantId) => {
-  if (!hasColors(product)) return product;
+  if (!hasChoices(product)) return product;
   if (!variantId) {
     throw ApiError.badRequest(
-      "COLOR_REQUIRED",
-      "This product comes in colours. Set the stock of each colour.",
+      "CHOICE_REQUIRED",
+      "This product comes in several sizes or colours. Set the stock of each one.",
       { field: "variantId" },
     );
   }
-  const color = product.variants.find((v) => v._id === variantId);
-  if (!color) throw ApiError.notFound("NOT_FOUND", "This colour no longer exists. Refresh the page.");
-  return color;
+  const choice = product.variants.find((v) => v._id === variantId);
+  if (!choice) throw ApiError.notFound("NOT_FOUND", "This one is no longer sold. Refresh the page.");
+  return choice;
 };
 
 const hydrateRows = async (docs) => {
@@ -155,7 +163,7 @@ export const setStock = async (productId, { stock, reason, variantId }, req) => 
     resource: "product",
     resourceId: productId,
     before: { stock: previousStock },
-    after: { stock, ...(target === p ? {} : { color: target.name }) },
+    after: { stock, ...(target === p ? {} : { choice: target.name }) },
   });
   return serviceToAdminProduct(p.toObject());
 };
@@ -188,7 +196,7 @@ export const adjustStock = async (productId, { delta, reason, variantId }, req) 
     action: "inventory.adjust",
     resource: "product",
     resourceId: productId,
-    meta: { delta, reason, ...(target === p ? {} : { color: target.name }) },
+    meta: { delta, reason, ...(target === p ? {} : { choice: target.name }) },
   });
   return serviceToAdminProduct(p.toObject());
 };
@@ -232,20 +240,22 @@ export const importCsv = async (csvText) => {
       errors.push({ row: i + 1, message: "missing sku/stock" });
       continue;
     }
-    // The SKU of a product, or of one of its colours.
+    // The SKU of a product, or of one of its sizes / colours.
     // eslint-disable-next-line no-await-in-loop
-    const p = await Product.findOne({ $or: [{ sku }, { variants: { $elemMatch: { sku, type: COLOR } } }] });
-    const color = p?.variants.find((v) => isColor(v) && v.sku === sku);
+    const p = await Product.findOne({
+      $or: [{ sku }, { variants: { $elemMatch: { sku, type: { $in: CHOICE_TYPES } } } }],
+    });
+    const choice = p?.variants.find((v) => isChoice(v) && v.sku === sku);
     if (!p) {
       errors.push({ row: i + 1, field: "sku", message: "Unknown SKU" });
-    } else if (color) {
-      color.stock = stock;
+    } else if (choice) {
+      choice.stock = stock;
       p.lastRestockedAt = new Date();
       // eslint-disable-next-line no-await-in-loop
       await p.save();
       imported += 1;
-    } else if (hasColors(p)) {
-      errors.push({ row: i + 1, field: "sku", message: "Comes in colours: use the SKU of each colour" });
+    } else if (hasChoices(p)) {
+      errors.push({ row: i + 1, field: "sku", message: "Comes in sizes or colours: use the SKU of each one" });
     } else {
       // eslint-disable-next-line no-await-in-loop
       await Product.updateOne({ _id: p._id }, { $set: { stock, lastRestockedAt: new Date() } });
@@ -260,11 +270,11 @@ export const exportCsv = async () => {
   const headers = ["id", "sku", "name", "brand", "stock", "lowStockThreshold", "mrp", "salePrice"];
   const lines = [headers.join(",")];
   for (const p of docs) {
-    // One row per colour, each with its own SKU and stock, so an exported file
-    // can be edited and imported again.
-    const colors = (p.variants ?? []).filter(isColor);
-    const rows = colors.length
-      ? colors.map((v) => ({ sku: v.sku, name: `${p.name} (${v.name})`, stock: v.stock, salePrice: v.salePrice }))
+    // One row per size / colour, each with its own SKU and stock, so an
+    // exported file can be edited and imported again.
+    const choices = (p.variants ?? []).filter(isChoice);
+    const rows = choices.length
+      ? choices.map((v) => ({ sku: v.sku, name: `${p.name} (${v.name})`, stock: v.stock, salePrice: v.salePrice }))
       : [p];
     for (const r of rows) {
       lines.push(

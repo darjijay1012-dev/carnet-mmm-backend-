@@ -18,8 +18,8 @@ const day = () => new Date().toISOString().slice(0, 10);
  */
 export const winBackInactive = {
   key: "win-back-inactive",
-  title: "Win back inactive customers",
-  description: "Re-engagement push at 30, 60 and 90 days since last sign-in.",
+  title: "We miss you",
+  description: "For customers who have not opened the app for 30, 60 or 90 days.",
   schedule: "0 17 * * 2",
   category: "lifecycle",
   defaultEnabled: true,
@@ -66,7 +66,7 @@ export const winBackInactive = {
 export const birthdayOffer = {
   key: "birthday-offer",
   title: "Birthday greeting",
-  description: "Sends a birthday message to customers whose date of birth is today.",
+  description: "Wishes customers a happy birthday on their day.",
   schedule: "0 9 * * *",
   category: "lifecycle",
   defaultEnabled: true,
@@ -105,8 +105,8 @@ export const birthdayOffer = {
 /** Nudge customers who last ordered a while ago. */
 export const reorderReminder = {
   key: "reorder-reminder",
-  title: "Reorder reminder",
-  description: "Prompts customers who haven't ordered in 30+ days to restock.",
+  title: "Time to buy again",
+  description: "For customers who have not ordered for 30 days or more.",
   schedule: "0 10 * * *",
   category: "lifecycle",
   defaultEnabled: true,
@@ -146,8 +146,8 @@ export const reorderReminder = {
  */
 export const reviewRequest = {
   key: "review-request",
-  title: "Review request",
-  description: "Asks for a product review 3 days after an order was delivered.",
+  title: "Ask for a review",
+  description: "Three days after an order is delivered.",
   schedule: "0 19 * * *",
   category: "lifecycle",
   defaultEnabled: true,

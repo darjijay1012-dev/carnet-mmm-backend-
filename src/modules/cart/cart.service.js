@@ -8,8 +8,8 @@ import Cart from "./cart.model.js";
 import Address from "../address/address.model.js";
 import { deliveryFor, getStoreSettings, lineWeightKg } from "../admin/settings/storeSettings.js";
 import { buyableFilter, classifyCart, isTester } from "../testMode/testMode.service.js";
-import { hasColors, isColor, resolveLine } from "../product/variants.js";
-import { heldByCheckout, lineKey } from "../order/checkout.service.js";
+import { hasChoices, isChoice, itemKey, lineKey, missingText, resolveLine, textsOf } from "../product/variants.js";
+import { heldByCheckout } from "../order/checkout.service.js";
 
 // `sanitizeFilter: true` (config/database.js) wraps raw operator objects like
 // `{ $in: [...] }` in `$eq`, which breaks an `_id` lookup. mongoose.trusted()
@@ -30,21 +30,35 @@ const getOrCreateCart = async (userId) => {
  * missing from the shelf; those still count as available to them.
  */
 const stockFor = async (userId, product, variantId, wanted) => {
-  const { stock, needsColor } = resolveLine(product, variantId);
-  if (needsColor || wanted <= stock) return stock;
+  const { stock, needsChoice } = resolveLine(product, variantId);
+  if (needsChoice || wanted <= stock) return stock;
   return stock + ((await heldByCheckout(userId)).get(lineKey(product._id, variantId)) ?? 0);
 };
 
+/** How many of the same thing the cart holds on other lines (another name printed). */
+const onOtherLines = (cart, item) =>
+  cart.items
+    .filter((i) => i !== item && lineKey(i.productId, i.variantId) === lineKey(item.productId, item.variantId))
+    .reduce((sum, i) => sum + i.qty, 0);
+
+/** Texts as a cart line keeps them. */
+const kept = (texts) => (texts.length ? { texts: texts.map(({ key, value }) => ({ key, value })) } : {});
+
 const buildLine = (product, item, shipping, held) => {
-  const { variant, unitPrice, mrp, stock: onShelf, needsColor, photo } = resolveLine(product, item.variantId);
-  const stock = needsColor ? 0 : onShelf + (held.get(lineKey(product._id, item.variantId)) ?? 0);
+  const { label, unitPrice, mrp, stock: onShelf, needsChoice, photo, texts } = resolveLine(
+    product,
+    item.variantId,
+    item.texts,
+  );
+  const stock = needsChoice ? 0 : onShelf + (held.get(lineKey(product._id, item.variantId)) ?? 0);
   return {
     id: item._id,
     productId: product._id,
     variantId: item.variantId,
     name: product.name,
     brand: product.brand,
-    variantLabel: variant?.name ?? null,
+    variantLabel: label,
+    texts,
     thumbnail: photo,
     unitPrice,
     mrp,
@@ -175,14 +189,24 @@ const hydrate = async (cart, { state } = {}) => {
 
 export const getCart = async (userId) => hydrate(await getOrCreateCart(userId));
 
-export const addItem = async (userId, { productId, variantId = null, qty }) => {
+export const addItem = async (userId, { productId, variantId = null, qty, texts: given = null }) => {
   const product = await Product.findOne({ _id: productId, ...(await buyableFilter(userId)) }).lean();
   if (!product) throw ApiError.notFound("PRODUCT_NOT_FOUND");
   if (variantId && !product.variants.some((v) => v._id === variantId)) {
     throw ApiError.badRequest("VARIANT_NOT_FOUND", "Variant does not exist for this product");
   }
-  if (!variantId && hasColors(product)) {
-    throw ApiError.badRequest("COLOR_REQUIRED", "Open the product and choose a colour first.", { field: "variantId" });
+  if (!variantId && hasChoices(product)) {
+    throw ApiError.badRequest("CHOICE_REQUIRED", "Open the product and choose which one you want first.", {
+      field: "variantId",
+    });
+  }
+  const texts = textsOf(product, given);
+  const missing = missingText(product, texts);
+  if (missing) {
+    throw ApiError.badRequest("CHOICE_REQUIRED", `Open the product and fill in "${missing.label}" first.`, {
+      field: "texts",
+      key: missing.key,
+    });
   }
   const stock = await stockFor(userId, product, variantId, qty);
   if (qty > stock) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${stock} in stock`);
@@ -195,16 +219,13 @@ export const addItem = async (userId, { productId, variantId = null, qty }) => {
       : [];
     if (product.isTest || inCart.some((p) => p.isTest)) classifyCart([...inCart, product]);
   }
-  const existing = cart.items.find(
-    (i) => i.productId === productId && i.variantId === variantId,
-  );
-  if (existing) {
-    const most = await stockFor(userId, product, variantId, existing.qty + qty);
-    if (existing.qty + qty > most) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${most} in stock`);
-    existing.qty += qty;
-  } else {
-    cart.items.push({ productId, variantId, qty });
-  }
+  const wanted = { productId, variantId, texts };
+  const existing = cart.items.find((i) => itemKey(i) === itemKey(wanted));
+  const inAll = onOtherLines(cart, wanted) + qty;
+  const most = await stockFor(userId, product, variantId, inAll);
+  if (inAll > most) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${most} in stock`);
+  if (existing) existing.qty += qty;
+  else cart.items.push({ productId, variantId, qty, ...kept(texts) });
   await cart.save();
   return hydrate(cart);
 };
@@ -219,8 +240,9 @@ export const updateItem = async (userId, itemId, qty) => {
   } else {
     const product = await Product.findById(item.productId).lean();
     if (!product) throw ApiError.notFound("PRODUCT_NOT_FOUND");
-    const stock = await stockFor(userId, product, item.variantId, qty);
-    if (qty > stock) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${stock} in stock`);
+    const others = onOtherLines(cart, item);
+    const stock = (await stockFor(userId, product, item.variantId, others + qty)) - others;
+    if (qty > stock) throw ApiError.badRequest("OUT_OF_STOCK", `Only ${Math.max(0, stock)} in stock`);
     item.qty = qty;
   }
   await cart.save();
@@ -293,12 +315,12 @@ export const mergeGuestCart = async (userId, guestItems = []) => {
     }
 
     // Older app versions could put a product in a guest cart without asking
-    // for its colour. Nobody is there to ask now, so take the first colour
+    // for its size or colour. Nobody is there to ask now, so take the first
     // that is in stock rather than lose the item; the cart names it.
     const variantId =
       guestItem.variantId ??
-      (hasColors(product)
-        ? (product.variants.find((v) => isColor(v) && v.stock > 0) ?? product.variants.find(isColor))._id
+      (hasChoices(product)
+        ? (product.variants.find((v) => isChoice(v) && v.stock > 0) ?? product.variants.find(isChoice))._id
         : null);
     if (variantId && !product.variants?.some((v) => v._id === variantId)) {
       dropped.push({ productId: guestItem.productId, variantId, reason: "VARIANT_NOT_FOUND" });
@@ -306,17 +328,16 @@ export const mergeGuestCart = async (userId, guestItems = []) => {
     }
 
     const variant = product.variants?.find((v) => v._id === variantId);
-    const stock = variant?.stock ?? product.stock;
+    const wanted = { productId: guestItem.productId, variantId, texts: textsOf(product, guestItem.texts) };
+    const existing = cart.items.find((i) => itemKey(i) === itemKey(wanted));
+    const others = onOtherLines(cart, existing ?? wanted);
+    const stock = (variant?.stock ?? product.stock) - others;
     if (stock <= 0) {
       dropped.push({ productId: guestItem.productId, variantId, reason: "OUT_OF_STOCK" });
       continue;
     }
 
     const guestQty = Math.max(1, Math.min(99, Number(guestItem.qty) || 1));
-    const existing = cart.items.find(
-      (i) => i.productId === guestItem.productId && i.variantId === variantId,
-    );
-
     if (existing) {
       existing.qty = Math.min(stock, Math.max(existing.qty, guestQty));
     } else {
@@ -324,6 +345,7 @@ export const mergeGuestCart = async (userId, guestItems = []) => {
         productId: guestItem.productId,
         variantId,
         qty: Math.min(stock, guestQty),
+        ...kept(wanted.texts),
       });
     }
   }

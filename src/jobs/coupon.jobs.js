@@ -22,8 +22,8 @@ const describe = (c) => {
 /** Announce coupons that became usable today. */
 export const newCouponAnnounce = {
   key: "new-coupon-announce",
-  title: "New coupon announcement",
-  description: "Pushes a coupon to all customers on the day it becomes active.",
+  title: "New coupon",
+  description: "Tells everyone about a coupon on the day it starts.",
   schedule: "0 12 * * *",
   category: "offers",
   defaultEnabled: true,
@@ -67,8 +67,8 @@ export const newCouponAnnounce = {
  */
 export const couponExpiryReminder = {
   key: "coupon-expiry-reminder",
-  title: "Coupon expiry reminder",
-  description: "Reminds customers about an unused coupon expiring within 48 hours.",
+  title: "Coupon ends soon",
+  description: "Reminds customers who have not used it, two days before it ends.",
   schedule: "0 18 * * *",
   category: "offers",
   defaultEnabled: true,
@@ -125,8 +125,8 @@ export const EXPIRED_COUPON_GRACE_DAYS = 7;
  */
 export const deactivateExpiredCoupons = {
   key: "deactivate-expired-coupons",
-  title: "Expire & clean up coupons",
-  description: `Marks coupons inactive when they expire and deletes them ${EXPIRED_COUPON_GRACE_DAYS} days later.`,
+  title: "Remove old coupons",
+  description: `Turns a coupon off when it ends, and deletes it ${EXPIRED_COUPON_GRACE_DAYS} days later.`,
   schedule: "0 1 * * *",
   category: "maintenance",
   defaultEnabled: true,
