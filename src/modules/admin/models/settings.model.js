@@ -3,8 +3,8 @@ import mongoose from "mongoose";
 const { Schema } = mongoose;
 
 /**
- * Single-document store for global store settings. Six logical sections
- * (general, payments, shipping, notifications, tax, advanced) live as nested
+ * Single-document store for global store settings. Seven logical sections
+ * (general, payments, shipping, notifications, tax, advanced, app) live as nested
  * Mixed objects so partial PATCHes can deep-merge without schema churn.
  */
 const settingsSchema = new Schema(
@@ -16,6 +16,7 @@ const settingsSchema = new Schema(
     notifications: { type: Schema.Types.Mixed, default: {} },
     tax: { type: Schema.Types.Mixed, default: {} },
     advanced: { type: Schema.Types.Mixed, default: {} },
+    app: { type: Schema.Types.Mixed, default: {} },
   },
   { timestamps: true, versionKey: false },
 );
@@ -132,6 +133,12 @@ export const DEFAULT_SETTINGS = {
     auditLogEnabled: true,
     // Requests per user (or IP) per minute across the API.
     apiRateLimit: 240,
+  },
+  // How the app looks. Changed on the admin's "App look" page, not in Settings.
+  app: {
+    // classic – the photo edge to edge; colour – the photo as a card on a
+    // colour of its own (product.backdrop).
+    productPage: "classic",
   },
 };
 

@@ -17,7 +17,7 @@ router.get(
       publicPaymentConfig(),
       getStoreSettings(),
     ]);
-    const { general, shipping } = settings;
+    const { general, shipping, app } = settings;
 
     // 60s, not the 5 minutes this used to cache for: an admin switching the
     // store to prepaid-only expects the app to follow within a minute, not to
@@ -52,6 +52,8 @@ router.get(
         defaultProductWeightKg: shipping.defaultProductWeightKg,
       },
       payments,
+      // Which of its looks each page wears (admin: App look).
+      look: { productPage: app.productPage },
       store: cfg.store,
       policies: cfg.policies,
     });

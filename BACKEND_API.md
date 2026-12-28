@@ -1168,6 +1168,14 @@ regardless, returning `COD_UNAVAILABLE` / `ONLINE_PAYMENT_UNAVAILABLE` (409) on 
 }
 ```
 
+A banner's `layout` is `picture` (artwork under the search box) or `header` (the whole top of the
+page in one colour; `look` has its colours and how the picture stands). The first live banner
+decides which: `hero` is either that one header, or all the live pictures. Headers are only sent to
+an app that asks with `?headers=1`; without it they are left out and the next picture is shown.
+
+`GET /config` → `look.productPage` is `classic` or `colour`: whether a product's photo stands on a
+colour. Every product card carries that colour as `backdrop` (chosen by the shop, else automatic).
+
 ---
 
 ## 18. File uploads

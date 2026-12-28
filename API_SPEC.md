@@ -1294,6 +1294,23 @@ Request:
 ### 17.7 Reorder Banners
 **`PATCH /banners/reorder`** → `{ "order": ["B001","B003","B002"] }`
 
+### 17.8 Colour headers
+`layout: "picture" | "header"` and, for a header,
+`look: { background, shape, star | null, button | null, picture: "cutout" | "photo" }` (colours as
+`#RRGGBB`; `null` star = none, `null` button = automatic). The heading of a header is at most 40
+letters. The list says with `showing` which banners are at the top of the app right now.
+
+**`POST /banners/use`** `{ "id": "…" }` or `{ "layout": "header" }` → `{ banner, switchedOff }`:
+puts it at the top now and names the campaigns it had to switch off. `banner` is `null` when there
+is none of that layout yet.
+
+### 17.9 App look
+**`GET | PATCH /app-look`** (banners permission) → `{ productPage: "classic" | "colour", withoutColour }`
+
+**`PATCH /products/backdrops`** `{ items: [{ id, backdrop }] }` sets the colour behind the photo of
+many products; one product takes `backdrop` in its own `PATCH` (`null` = automatic).
+**`GET /products/:id/photo`** returns the bytes of its photo, so the admin can read its colours.
+
 ---
 
 ## 18. Delivery Tracking

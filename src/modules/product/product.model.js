@@ -91,6 +91,8 @@ const productSchema = new Schema(
 
     images: { type: [String], default: [] },
     thumbnail: { type: String, default: null },
+    // Colour behind the photo on the colourful product page (backdrop.js).
+    backdrop: { type: String, default: null },
 
     // Admin-panel extensions
     sku: { type: String, default: null, index: true, sparse: true },

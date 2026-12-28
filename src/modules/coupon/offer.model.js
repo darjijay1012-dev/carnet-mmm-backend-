@@ -7,6 +7,23 @@ const { Schema } = mongoose;
 // two rails, `offers` is the Offers page; `category_feature` is reserved.
 export const BANNER_PLACEMENTS = ["home_hero", "home_promo", "offers", "category_feature"];
 
+// How a banner is shown at the top of the home page (see homeTop.js).
+export const BANNER_LAYOUTS = ["picture", "header"];
+
+/** The colours of a "header" banner, and how its picture stands in it. */
+export const HEADER_LOOK = {
+  background: "#FFC62E",
+  // The soft-edged shape behind the picture, and the little star beside it
+  // (null = no star).
+  shape: "#FFFFFF",
+  star: "#FF8F6B",
+  // null = dark or light, whichever reads best on the background.
+  button: null,
+  // cutout – a picture without a background, standing in front of the shape;
+  // photo  – an ordinary photo, as a tilted card with a white edge.
+  picture: "cutout",
+};
+
 const bannerSchema = new Schema(
   {
     _id: { type: String, default: newBannerId },
@@ -27,6 +44,8 @@ const bannerSchema = new Schema(
     ctaText: { type: String, default: null },
     deepLink: { type: String, default: null },
     theme: { type: String, default: null },
+    layout: { type: String, enum: BANNER_LAYOUTS, default: "picture" },
+    look: { type: Schema.Types.Mixed, default: null },
     sortOrder: { type: Number, default: 0 },
     isActive: { type: Boolean, default: true },
     // The evergreen banner that holds the hero slot whenever no campaign is

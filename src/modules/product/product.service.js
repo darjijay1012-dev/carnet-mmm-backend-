@@ -12,6 +12,7 @@ const trusted = (op) => mongoose.trusted(op);
 import Product from "./product.model.js";
 import Category from "../category/category.model.js";
 import { buyableFilter, getTestProductCards, isTester } from "../testMode/testMode.service.js";
+import { backdropOf } from "./backdrop.js";
 import { optionGroupsOf, optionsOf, textFieldsOf } from "./variants.js";
 
 const toCard = (p) => ({
@@ -29,6 +30,7 @@ const toCard = (p) => ({
   reviewCount: p.rating?.total ?? 0,
   images: p.images ?? [],
   thumbnail: p.thumbnail ?? p.images?.[0] ?? null,
+  backdrop: backdropOf(p),
   badges: p.badges ?? [],
   isNew: p.isNew ?? false,
   isOutOfStock: (p.stock ?? 0) <= 0,

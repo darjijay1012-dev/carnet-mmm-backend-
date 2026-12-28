@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { HEX } from "../../product/backdrop.js";
 import { GROUP_STYLES } from "../../product/variants.js";
 
 const hexSchema = z
   .string()
   .trim()
-  .regex(/^#[0-9a-fA-F]{6}$/, "Colour must look like #1A2B3C")
+  .regex(HEX, "Colour must look like #1A2B3C")
   .nullable()
   .optional();
 const photosSchema = z.array(z.string().url()).max(8);
@@ -170,6 +171,8 @@ const productFields = z.object({
   newArrival: z.boolean().default(false),
   imageUrl: z.preprocess(blankToNull, z.string().url("Image URL is not valid").nullable().optional()),
   images: z.array(z.string().url("Image URL is not valid")).max(20, "A product can have at most 20 images").optional(),
+  // Colour behind the photo on the colourful product page; null = automatic.
+  backdrop: hexSchema,
   tags: z.array(z.string()).default([]),
   // Optional: derived from the name (and made unique) when left out. It used
   // to be required while the admin form treated it as optional, so creating a
@@ -197,6 +200,14 @@ export const createProductSchema = productFields.superRefine(salePriceWithinMrp)
 // When only one of the two prices changes, the service checks it against the
 // stored other one.
 export const updateProductSchema = productFields.partial().superRefine(salePriceWithinMrp);
+
+/** A colour for each of many products at once ("pick them from the photos"). */
+export const backdropsSchema = z.object({
+  items: z
+    .array(z.object({ id: z.string().min(1), backdrop: z.string().trim().regex(HEX, "Colour must look like #1A2B3C") }))
+    .min(1)
+    .max(200),
+});
 
 export const bulkPatchSchema = z.object({
   ids: z.array(z.string()).min(1),

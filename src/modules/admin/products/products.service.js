@@ -6,6 +6,9 @@ import { slugify, uniqueSlug } from "../../../utils/slug.js";
 import { buildMeta, parsePagination, parseSort } from "../admin.response.js";
 import { PRODUCT_STATUS } from "../admin.mappers.js";
 import { writeAudit } from "../models/auditLog.model.js";
+import env, { isProd } from "../../../config/env.js";
+import { ImageFetchError, fetchRemoteImage } from "../../../services/remoteImage.service.js";
+import { autoBackdrop } from "../../product/backdrop.js";
 import { COLOR, OPTION, choiceName, hasChoices, isChoice, optionGroupsOf, optionsOf, textFieldsOf } from "../../product/variants.js";
 
 const lowStockThresholdOf = (p) => p.lowStockThreshold ?? 5;
@@ -34,6 +37,9 @@ const toAdminProduct = (p, categoryName, subcategoryName) => ({
   newArrival: Boolean(p.newArrival || p.isNew),
   imageUrl: p.thumbnail ?? p.images?.[0] ?? null,
   images: p.images ?? [],
+  // Chosen by the shop, or null; then the app uses the automatic one.
+  backdrop: p.backdrop ?? null,
+  autoBackdrop: autoBackdrop(p._id),
   tags: p.tags ?? [],
   slug: p.slug,
   kind: p.kind ?? null,
@@ -313,6 +319,7 @@ const buildProductFromBody = async (body, { categories = null } = {}) => {
     isNew: body.newArrival ?? false,
     thumbnail: body.imageUrl ?? images[0] ?? null,
     images,
+    backdrop: body.backdrop ?? null,
     tags: body.tags ?? [],
     kind: body.kind ?? null,
     optionGroups,
@@ -366,6 +373,7 @@ export const update = async (id, body, req, { categories = null } = {}) => {
     patch.isNew = body.newArrival;
   }
   if (body.tags !== undefined) patch.tags = body.tags;
+  if (body.backdrop !== undefined) patch.backdrop = body.backdrop;
   if (body.images !== undefined) {
     patch.images = body.images;
     // The thumbnail follows the first image unless one is named explicitly —
@@ -496,6 +504,29 @@ export const bulkPatch = async ({ ids, patch }, req) => {
   );
   await writeAudit({ req, action: "product.bulk", resource: "product", meta: { ids, patch } });
   return { matched: result.matchedCount, modified: result.modifiedCount };
+};
+
+export const setBackdrops = async ({ items }, req) => {
+  const result = await Product.bulkWrite(
+    items.map(({ id, backdrop }) => ({ updateOne: { filter: { _id: id }, update: { $set: { backdrop } } } })),
+  );
+  await writeAudit({ req, action: "product.backdrops", resource: "product", meta: { count: items.length } });
+  return { matched: result.matchedCount };
+};
+
+/** The bytes of the photo a product is listed with. */
+export const photoOf = async (id) => {
+  const p = await Product.findById(id).select("thumbnail images").lean();
+  const url = p?.thumbnail ?? p?.images?.[0];
+  if (!url) throw ApiError.notFound("NOT_FOUND", p ? "This product has no photo" : "Product not found");
+  try {
+    // Only in local development is our own storage on this computer.
+    const local = !isProd && Boolean(env.CDN_BASE_URL) && url.startsWith(`${env.CDN_BASE_URL.replace(/\/$/, "")}/`);
+    return await fetchRemoteImage(url, { allowPrivateHosts: local });
+  } catch (e) {
+    if (e instanceof ImageFetchError) throw new ApiError(502, "PHOTO_UNREADABLE", `The photo couldn't be read: ${e.message}`);
+    throw e;
+  }
 };
 
 export const duplicate = async (id, req) => {

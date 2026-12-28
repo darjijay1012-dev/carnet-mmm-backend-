@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { BANNER_PLACEMENTS } from "../../coupon/offer.model.js";
+import { BANNER_LAYOUTS, BANNER_PLACEMENTS } from "../../coupon/offer.model.js";
+import { HEX } from "../../product/backdrop.js";
 
 // Where a banner is shown. These are the placements the storefront actually
 // reads: `home_hero` and `home_promo` on the home screen, `offers` on the
@@ -13,6 +14,26 @@ export const listSchema = z
   })
   .passthrough();
 
+const hex = z.string().trim().regex(HEX, "Colour must look like #1A2B3C");
+
+const lookSchema = z
+  .object({
+    background: hex,
+    shape: hex,
+    star: hex.nullable(),
+    button: hex.nullable(),
+    picture: z.enum(["cutout", "photo"]),
+  })
+  .partial()
+  .strict();
+
+const layout = z.enum(BANNER_LAYOUTS);
+
+/** "Show this now": a certain banner, or whichever of one layout there is. */
+export const useSchema = z
+  .object({ layout: layout.optional(), id: z.string().trim().min(1).optional() })
+  .refine((v) => v.layout || v.id, { message: "Say which banner to show" });
+
 export const createSchema = z.object({
   title: z.string().trim().min(1),
   subtitle: z.string().trim().max(200).optional().nullable(),
@@ -24,10 +45,13 @@ export const createSchema = z.object({
   ctaUrl: z.string().trim().max(500).optional().nullable(),
   placement,
   theme: z.string().trim().max(40).optional().nullable(),
+  layout: layout.optional(),
+  look: lookSchema.optional().nullable(),
   active: z.boolean().optional().default(true),
   // The evergreen banner for this slot: shown only while no campaign is live.
   isDefault: z.boolean().optional().default(false),
-  sortOrder: z.number().int().optional().default(0),
+  // Left out → in front of the others, so what was just made is what shows.
+  sortOrder: z.number().int().optional(),
   startsAt: z.string().optional().nullable(),
   expiresAt: z.string().optional().nullable(),
 });

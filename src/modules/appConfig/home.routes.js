@@ -1,8 +1,8 @@
-import mongoose from "mongoose";
 import { Router } from "express";
 import asyncHandler from "../../utils/asyncHandler.js";
 import { ok } from "../../utils/ApiResponse.js";
-import Banner from "../coupon/offer.model.js";
+import { bannersFor } from "../coupon/homeTop.js";
+import { HEADER_LOOK } from "../coupon/offer.model.js";
 
 const router = Router();
 
@@ -15,53 +15,20 @@ const mapBanner = (b) => ({
   ctaText: b.ctaText,
   deepLink: b.deepLink,
   theme: b.theme,
+  layout: b.layout ?? "picture",
+  ...(b.layout === "header" ? { look: { ...HEADER_LOOK, ...b.look } } : {}),
 });
-
-/**
- * Live right now: switched on, not deleted, already started and not yet ended.
- * An empty `startsAt`/`endsAt` means "from now" / "no end", which is what a
- * banner published without dates gets.
- *
- * sanitizeFilter wraps a raw `{ $gt }` in `$eq` (CastError), so operators here
- * are marked trusted.
- */
-const liveNow = (now) => ({
-  isActive: true,
-  deletedAt: null,
-  $and: [
-    { $or: [{ startsAt: null }, { startsAt: mongoose.trusted({ $lte: now }) }] },
-    { $or: [{ endsAt: null }, { endsAt: mongoose.trusted({ $gt: now }) }] },
-  ],
-});
-
-/**
- * The banners for one slot, newest campaign first.
- *
- * A slot can hold a default banner — the evergreen artwork that keeps the slot
- * from ever being empty. It is shown only while no campaign is running, so
- * scheduling a festive banner takes the slot over for its dates and hands it
- * back on its own afterwards, with no admin action and no app release.
- */
-const forPlacement = async (placement, now) => {
-  const active = liveNow(now);
-  // `$ne: true`, not `false`: banners created before `isDefault` existed have
-  // no such field at all, and `isDefault: false` would not match them.
-  const campaigns = await Banner.find({ ...active, placement, isDefault: mongoose.trusted({ $ne: true }) })
-    .sort({ sortOrder: 1, createdAt: -1 })
-    .lean();
-  if (campaigns.length) return campaigns;
-  return Banner.find({ ...active, placement, isDefault: true })
-    .sort({ sortOrder: 1, createdAt: -1 })
-    .lean();
-};
 
 router.get(
   "/banners",
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
     const now = new Date();
+    // `?headers=1`: this app version can draw header banners. Without it they
+    // are left out, or an older app would show the bare cut-out as a banner.
+    const headers = req.query.headers === "1";
     const [hero, promo] = await Promise.all([
-      forPlacement("home_hero", now),
-      forPlacement("home_promo", now),
+      bannersFor("home_hero", now, { headers }),
+      bannersFor("home_promo", now, { headers: false }),
     ]);
     return ok(res, {
       hero: hero.map(mapBanner),

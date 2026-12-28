@@ -15,6 +15,13 @@ export const create = asyncHandler(async (req, res) => created(res, await svc.cr
 export const update = asyncHandler(async (req, res) => ok(res, await svc.update(req.params.id, req.body, req)));
 export const remove = asyncHandler(async (req, res) => ok(res, await svc.remove(req.params.id, req)));
 export const bulk = asyncHandler(async (req, res) => ok(res, await svc.bulkPatch(req.body, req)));
+export const backdrops = asyncHandler(async (req, res) => ok(res, await svc.setBackdrops(req.body, req)));
+export const photo = asyncHandler(async (req, res) => {
+  const { buffer, mime } = await svc.photoOf(req.params.id);
+  res.setHeader("Content-Type", mime);
+  res.setHeader("Cache-Control", "private, max-age=300");
+  res.status(200).send(buffer);
+});
 export const duplicate = asyncHandler(async (req, res) => created(res, await svc.duplicate(req.params.id, req)));
 
 const runImport = (dryRun) =>
